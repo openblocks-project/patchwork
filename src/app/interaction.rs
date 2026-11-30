@@ -663,6 +663,13 @@ impl super::PatchworkApp {
                                 self.pending_edit_custom_node = Some(file);
                                 keep_open = false;
                             }
+                            // P2: put the definition's nodes back inline.
+                            if icon_menu_item(ui, icons::ARROWS_OUT, "Ungroup").clicked() {
+                                if let Some(id) = self.context_menu_node {
+                                    self.ungroup_custom_node(id);
+                                }
+                                keep_open = false;
+                            }
                             // P4.2 Stage 5: explicit version switching.
                             if let Some(id) = self.context_menu_node {
                                 if self.version_menu(ui, id) {
@@ -670,6 +677,48 @@ impl super::PatchworkApp {
                                 }
                             }
                             ui.separator();
+                        }
+                        // P2: group the selection (also Ctrl+G, Edit menu).
+                        if self.selected_nodes.len() > 1
+                            && self
+                                .context_menu_node
+                                .is_some_and(|id| self.selected_nodes.contains(&id))
+                            && icon_menu_item(
+                                ui,
+                                icons::PLUGS_CONNECTED,
+                                "Group into Custom Node\u{2026}",
+                            )
+                            .clicked()
+                        {
+                            self.begin_group_selection();
+                            keep_open = false;
+                        }
+                        // P2: in a custom node's definition, expose an inner
+                        // node's widgets on every instance.
+                        if self.documents.active().kind == crate::document::DocumentKind::CustomNode
+                        {
+                            if let Some(id) = self.context_menu_node {
+                                let exposable = self.graph.nodes.get(&id).is_some_and(|n| {
+                                    !matches!(
+                                        n.node_type,
+                                        NodeType::CustomInput { .. }
+                                            | NodeType::CustomOutput { .. }
+                                            | NodeType::CustomNodeInstance { .. }
+                                    )
+                                });
+                                if exposable {
+                                    let exposed = self.graph.is_exposed(id);
+                                    let label = if exposed {
+                                        "Hide Parameter on Instances"
+                                    } else {
+                                        "Expose as Parameter on Instances"
+                                    };
+                                    if icon_menu_item(ui, icons::SLIDERS, label).clicked() {
+                                        self.toggle_exposed_parameter(id);
+                                        keep_open = false;
+                                    }
+                                }
+                            }
                         }
                         if icon_menu_item(ui, icons::COPY, "Copy").clicked() {
                             if let Some(id) = self.context_menu_node {

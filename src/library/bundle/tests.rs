@@ -12,6 +12,7 @@ fn port(name: &str) -> CustomNodePort {
     CustomNodePort {
         name: name.into(),
         kind: "Number".into(),
+        id: None,
     }
 }
 
@@ -45,6 +46,7 @@ pub(crate) fn leaf(dir: &Path, name: &str, value: f32) -> PathBuf {
         graph,
         inputs: Vec::new(),
         outputs: vec![port("out")],
+        parameters: Vec::new(),
     }
     .save(&path)
     .unwrap();
@@ -74,6 +76,7 @@ pub(crate) fn composite(
                 inputs: Vec::new(),
                 outputs: child_outputs,
                 package: package.clone(),
+                overrides: Default::default(),
             },
             [0.0, index as f32 * 100.0],
         );
@@ -94,6 +97,7 @@ pub(crate) fn composite(
         graph,
         inputs: Vec::new(),
         outputs,
+        parameters: Vec::new(),
     }
     .save(&path)
     .unwrap();
@@ -139,6 +143,7 @@ fn outputs_of(
             inputs: Vec::new(),
             outputs: (0..count).map(|i| port(&format!("out{i}"))).collect(),
             package,
+            overrides: Default::default(),
         },
         [0.0, 0.0],
     );
@@ -203,6 +208,7 @@ fn craft(
                 inputs: Vec::new(),
                 outputs: vec![port("out")],
                 package: Some(reference.clone()),
+                overrides: Default::default(),
             },
             [0.0, 0.0],
         );
@@ -214,6 +220,7 @@ fn craft(
         graph,
         inputs: Vec::new(),
         outputs: vec![port("out")],
+        parameters: Vec::new(),
     };
     std::fs::write(&entry, serde_json::to_string_pretty(&file).unwrap()).unwrap();
     let manifest = PackageManifest {
@@ -861,6 +868,7 @@ fn bundles_are_not_rehashed_every_frame() {
             inputs: Vec::new(),
             outputs: vec![port("out0")],
             package: Some(stored(&a)),
+            overrides: Default::default(),
         },
         [0.0, 0.0],
     );
@@ -1032,6 +1040,7 @@ fn instance_graph(
             inputs: Vec::new(),
             outputs: vec![port("out0")],
             package,
+            overrides: Default::default(),
         },
         [0.0, 0.0],
     );

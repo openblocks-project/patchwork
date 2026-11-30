@@ -74,6 +74,12 @@ pub fn group_support(node_type: &NodeType) -> GroupSupport {
     }
 }
 
+/// Nodes that act on the editor as a whole (one per document): they are
+/// never placed inside a custom node.
+pub fn is_editor_wide(node_type: &NodeType) -> bool {
+    matches!(node_type, NodeType::McpServer | NodeType::Theme { .. })
+}
+
 /// Editor chrome added to every new project (File, Zoom, Palette). Such
 /// nodes never belong inside a custom node, so a custom-node graph that
 /// contains them is really a project graph.
@@ -125,9 +131,8 @@ impl std::fmt::Display for GroupError {
             ),
             GroupError::UnsupportedNodes(names) => write!(
                 f,
-                "These nodes depend on editor features (images/GPU, audio, hardware, \
-                 network, ML or UI) that do not run inside a custom node, so the group \
-                 would not work correctly:\n{}",
+                "These nodes act on the whole editor (one per document), so they \
+                 cannot be part of a custom node:\n{}",
                 names.join("\n")
             ),
             GroupError::BoundaryCycle(names) => write!(
@@ -317,9 +322,12 @@ impl Graph {
             match group_support(&self.nodes[&id].node_type) {
                 GroupSupport::System => system.push(label),
                 GroupSupport::Interface => interface.push(label),
-                GroupSupport::Unsupported => unsupported.push(label),
-                GroupSupport::Supported if pinned.contains(&id) => pinned_names.push(label),
-                GroupSupport::Supported => {}
+                // Custom nodes run expanded into the graph (`graph::expand`),
+                // so every node type works inside one except the few that act
+                // on the editor as a whole.
+                _ if is_editor_wide(&self.nodes[&id].node_type) => unsupported.push(label),
+                _ if pinned.contains(&id) => pinned_names.push(label),
+                _ => {}
             }
         }
         if !system.is_empty() {
@@ -523,6 +531,7 @@ impl Graph {
                 inputs: extraction.inputs.clone(),
                 outputs: extraction.outputs.clone(),
                 package: None,
+                overrides: Default::default(),
             },
             extraction.position,
         );
@@ -605,6 +614,7 @@ mod tests {
             graph: Graph::new(),
             inputs: vec![],
             outputs: vec![],
+            parameters: Vec::new(),
         }
         .save(path)
         .unwrap();
@@ -617,6 +627,7 @@ mod tests {
             graph: extraction.graph.clone(),
             inputs: extraction.inputs.clone(),
             outputs: extraction.outputs.clone(),
+            parameters: Vec::new(),
         }
         .save(path)
         .unwrap();
@@ -852,6 +863,7 @@ mod tests {
                 inputs: vec![],
                 outputs: vec![],
                 package: None,
+                overrides: Default::default(),
             },
             [0.0, 0.0],
         );
@@ -884,6 +896,7 @@ mod tests {
                 inputs: vec![],
                 outputs: vec![],
                 package: None,
+                overrides: Default::default(),
             },
             [200.0, 100.0],
         );

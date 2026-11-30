@@ -79,6 +79,7 @@ impl Fx {
             graph,
             inputs,
             outputs,
+            parameters: Vec::new(),
         }
         .save_with_digest(&path)
         .unwrap();
@@ -137,6 +138,7 @@ fn loose(path: &std::path::Path) -> NodeType {
         inputs: interface.inputs,
         outputs: interface.outputs,
         package: None,
+        overrides: Default::default(),
     }
 }
 
@@ -503,6 +505,7 @@ fn packages_run_with_their_grant_within_their_parent() {
                 version: package.version.to_string(),
                 entry: package.manifest.entry.clone(),
             }),
+            overrides: Default::default(),
         }
     };
     let run = |document: &Context| {

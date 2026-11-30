@@ -156,9 +156,14 @@ impl UndoHistory {
 pub(super) fn restore_keeping_rights(live: &mut Graph, snapshot: Graph) {
     let content = live.content.clone();
     let basis = live.content_basis.clone();
+    // Inner custom-node nodes ran under execution ids recorded here; the
+    // restored graph carries them on, so the ids of runtimes it does not
+    // share are released (their device claims end) at the next frame.
+    let expansion = live.take_expansion_state();
     *live = snapshot;
     live.content = content;
     live.content_basis = basis;
+    live.restore_expansion_state(expansion);
 }
 
 impl super::PatchworkApp {

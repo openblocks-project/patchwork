@@ -872,6 +872,7 @@ pub(crate) mod tests {
             graph: crate::graph::Graph::new(),
             inputs: Vec::new(),
             outputs: Vec::new(),
+            parameters: Vec::new(),
         };
         if let Some(reference) = nested {
             file.graph.add_node(
@@ -880,6 +881,7 @@ pub(crate) mod tests {
                     inputs: Vec::new(),
                     outputs: Vec::new(),
                     package: None,
+                    overrides: Default::default(),
                 },
                 [0.0, 0.0],
             );

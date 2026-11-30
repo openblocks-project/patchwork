@@ -990,6 +990,7 @@ impl super::PatchworkApp {
             inputs: custom_node.inputs,
             outputs: custom_node.outputs,
             package,
+            overrides: Default::default(),
         };
 
         let instance_count = self

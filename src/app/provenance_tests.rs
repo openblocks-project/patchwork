@@ -158,6 +158,7 @@ fn custom_node_tabs_and_copies_are_identified() {
         graph: slider_graph(0.2),
         inputs: Vec::new(),
         outputs: Vec::new(),
+        parameters: Vec::new(),
     };
     let path = tmp.0.join("Mine.pwnode");
     let written = file.save_with_digest(&path).unwrap();

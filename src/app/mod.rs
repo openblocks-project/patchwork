@@ -322,6 +322,14 @@ pub struct PatchworkApp {
     group_selection: std::collections::HashSet<NodeId>,
     /// P2: .pwnode files created by grouping this session (Project Nodes).
     project_custom_nodes: Vec<std::path::PathBuf>,
+    /// P2: cached scan of the project folder's custom nodes.
+    project_node_scan: std::cell::RefCell<
+        Option<(
+            std::path::PathBuf,
+            std::time::Instant,
+            Vec<std::path::PathBuf>,
+        )>,
+    >,
     /// P4.0: cached Library listing (rescanned on demand, not per frame).
     library_cache: crate::library::LibraryCache,
     /// P4.1: "Publish to Library" dialog state.
@@ -446,6 +454,7 @@ impl PatchworkApp {
             group_name: String::new(),
             group_selection: std::collections::HashSet::new(),
             project_custom_nodes: Vec::new(),
+            project_node_scan: Default::default(),
             library_cache: crate::library::LibraryCache::new(),
             publish_dialog: None,
             share: None,
@@ -647,6 +656,15 @@ impl PatchworkApp {
     /// 3. Sync all audio node parameters to the engine (lock-free atomic writes)
     /// 4. Auto-register new audio nodes that don't have processors yet
     fn sync_audio_engine(&mut self) {
+        // Audio chains through custom nodes are built from the expanded graph.
+        self.graph.expand_custom_nodes();
+        self.release_retired_runtime_nodes();
+        self.sync_audio_engine_expanded();
+        self.graph.collapse_custom_nodes();
+        self.release_retired_runtime_nodes();
+    }
+
+    fn sync_audio_engine_expanded(&mut self) {
         // ── Check for audio device error (disconnect, hardware failure) ──
         if self
             .audio
@@ -1048,6 +1066,35 @@ impl PatchworkApp {
     fn run_graph_frame(&mut self, ctx: &egui::Context) -> HashMap<(NodeId, usize), PortValue> {
         let parked_graph = (!self.graph.content.runnable())
             .then(|| std::mem::replace(&mut self.graph, Graph::new()));
+        // Custom nodes run as part of the graph for the runtime part of the
+        // frame (see `graph::expand`), so every pass below sees their inner
+        // nodes. The document graph is restored before drawing.
+        self.set_graph_package_environment();
+        self.graph.expand_custom_nodes();
+        self.release_retired_runtime_nodes();
+        let mut values = self.run_graph_frame_expanded(ctx);
+        self.graph.apply_expanded_outputs(&mut values);
+        self.graph.collapse_custom_nodes();
+        self.release_retired_runtime_nodes();
+        if let Some(graph) = parked_graph {
+            self.graph = graph;
+        }
+        values
+    }
+
+    /// Release the device claims of inner custom-node nodes that went away
+    /// (their runtime was reloaded, removed or no longer runs expanded).
+    fn release_retired_runtime_nodes(&mut self) {
+        for id in self.graph.take_released_runtime_nodes() {
+            self.release_node_resources(id);
+            crate::node_errors::remove_for(id);
+        }
+    }
+
+    fn run_graph_frame_expanded(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> HashMap<(NodeId, usize), PortValue> {
         self.update_mouse_trackers(ctx);
         self.update_key_inputs(ctx);
         self.poll_midi_inputs();
@@ -2753,15 +2800,12 @@ impl PatchworkApp {
                     }
                 }
 
-                // Prune stale output-side connections for this hub.
+                // Prune stale output-side connections for this hub (from the
+                // document too while custom nodes are expanded).
                 if !stale_ports.is_empty() {
-                    let before = self.graph.connections.len();
-                    self.graph.connections.retain(|c| {
-                        !(c.from_node == *hub_id && stale_ports.contains(&c.from_port))
+                    self.graph.remove_connections_where(|c| {
+                        c.from_node == *hub_id && stale_ports.contains(&c.from_port)
                     });
-                    if self.graph.connections.len() != before {
-                        self.graph.mark_topo_dirty();
-                    }
                 }
             }
         }
@@ -2776,9 +2820,6 @@ impl PatchworkApp {
                 }
                 _ => {}
             }
-        }
-        if let Some(graph) = parked_graph {
-            self.graph = graph;
         }
         values
     }
@@ -2814,6 +2855,8 @@ impl PatchworkApp {
         };
         let mut pending_connections: Vec<(NodeId, usize, NodeId, usize)> = Vec::new();
         let mut nodes_to_delete: Vec<NodeId> = Vec::new();
+        // (instance, inner node) whose own parameter value is reset.
+        let mut parameter_resets: Vec<(NodeId, NodeId)> = Vec::new();
         let mut osc_actions: Vec<OscAction> = Vec::new();
         let mut network_actions: Vec<NetworkAction> = Vec::new();
         let mut dragging_from = self.dragging_from;
@@ -2859,7 +2902,11 @@ impl PatchworkApp {
             let n_outputs = output_defs.len();
             let [cr, cg, cb] = node.node_type.color_hint();
             let accent = egui::Color32::from_rgb(cr, cg, cb);
-            let title = node.node_type.title().to_string();
+            // A custom node shows its definition's name.
+            let title = self
+                .graph
+                .custom_instance_title_of(node_id, &node.node_type)
+                .unwrap_or_else(|| node.node_type.title().to_string());
             let midi_conn_out = self.midi.is_output_connected(node_id);
             let midi_conn_in = self.midi.is_input_connected(node_id);
             let serial_conn = self.serial.is_connected(node_id);
@@ -3175,6 +3222,119 @@ impl PatchworkApp {
                         artnet_listening,
                         project_dir_path,
                     );
+                    // A custom node's exposed parameters: this instance's
+                    // own values, edited on its own copy of the inner node.
+                    if matches!(node.node_type, NodeType::CustomNodeInstance { .. }) {
+                        let details = self.graph.custom_details(node_id).cloned();
+                        if let Some(details) = details {
+                            if !details.parameters.is_empty() {
+                                ui.separator();
+                            }
+                            for parameter in &details.parameters {
+                                let exec = self
+                                    .graph
+                                    .inner_exec_id(node_id, parameter.node)
+                                    .unwrap_or(parameter.node);
+                                let overridden = matches!(
+                                    &node.node_type,
+                                    NodeType::CustomNodeInstance { overrides, .. }
+                                        if overrides.contains_key(&parameter.node)
+                                );
+                                let mut reset = false;
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(&parameter.label).small().strong(),
+                                    );
+                                    if overridden
+                                        && ui
+                                            .small_button("Reset")
+                                            .on_hover_text("Use the custom node's own value")
+                                            .clicked()
+                                    {
+                                        reset = true;
+                                    }
+                                });
+                                if reset {
+                                    parameter_resets.push((node_id, parameter.node));
+                                    continue;
+                                }
+                                let Some(inner) =
+                                    self.graph.inner_node_mut(node_id, parameter.node)
+                                else {
+                                    ui.weak("Not loaded");
+                                    continue;
+                                };
+                                let before = serde_json::to_value(&inner.node_type).ok();
+                                // Inner ports are not wired from the canvas.
+                                let mut inner_ports = HashMap::new();
+                                let mut inner_drag = None;
+                                let mut inner_disconnects = Vec::new();
+                                nodes::render_content(
+                                    ui,
+                                    &mut inner.node_type,
+                                    exec,
+                                    values,
+                                    &[],
+                                    &midi_out_ports,
+                                    &midi_in_ports,
+                                    false,
+                                    false,
+                                    &mut midi_actions,
+                                    &serial_ports,
+                                    false,
+                                    &mut serial_actions,
+                                    &monitor_state,
+                                    false,
+                                    &mut osc_actions,
+                                    &mut network_actions,
+                                    &mut inner_ports,
+                                    &mut inner_drag,
+                                    &mut http_actions,
+                                    false,
+                                    &api_keys,
+                                    &wgpu_render_state,
+                                    &mut inner_disconnects,
+                                    &mut ob_manager,
+                                    &mut audio_manager,
+                                    &self.mcp_log,
+                                    self.mcp_rx.is_some(),
+                                    &mut dmx_actions,
+                                    &mut artnet_actions,
+                                    false,
+                                    false,
+                                    false,
+                                    project_dir_path,
+                                );
+                                let after = serde_json::to_value(&inner.node_type).ok();
+                                let edited =
+                                    ui.input(|i| i.pointer.any_down() || !i.events.is_empty());
+                                if before != after && edited {
+                                    if let (
+                                        Some(state),
+                                        NodeType::CustomNodeInstance { overrides, .. },
+                                    ) = (after, &mut node.node_type)
+                                    {
+                                        // (The edit's undo step is pushed by the
+                                        // property-edit signal render_content raises.)
+                                        if overrides.get(&parameter.node) != Some(&state) {
+                                            overrides.insert(parameter.node, state);
+                                            self.is_dirty = true;
+                                        }
+                                    }
+                                }
+                            }
+                            if !details.stale_overrides.is_empty() {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(230, 160, 60),
+                                    format!(
+                                        "{} saved value(s) no longer match a parameter of this \
+                                         custom node (kept).",
+                                        details.stale_overrides.len()
+                                    ),
+                                );
+                            }
+                        }
+                    }
                 }
 
                 // Check if a Palette node wants to spawn new nodes
@@ -3818,6 +3978,13 @@ impl PatchworkApp {
 
         // Audio chains are built after graph evaluation (below) so Select
         // nodes can be resolved using the current frame's port values.
+
+        // A custom-node instance goes back to its definition's value for a
+        // parameter (one undo step; its runtime reloads without it).
+        for (instance, inner) in parameter_resets {
+            self.push_undo();
+            self.graph.clear_instance_override(instance, inner);
+        }
 
         // Push undo snapshot if any graph mutations are pending
         // (palette_spawns push their own per-node undo snapshots below)
@@ -4507,6 +4674,40 @@ impl eframe::App for PatchworkApp {
                         .clicked()
                     {
                         self.perform_redo();
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    // P2: grouping, also on Ctrl+G and the node context menu.
+                    if ui
+                        .add_enabled(
+                            !self.selected_nodes.is_empty(),
+                            egui::Button::new("Group Selection into Custom Node\u{2026}")
+                                .shortcut_text("Ctrl+G"),
+                        )
+                        .clicked()
+                    {
+                        self.begin_group_selection();
+                        ui.close_menu();
+                    }
+                    let single_instance = (self.selected_nodes.len() == 1)
+                        .then(|| self.selected_nodes.iter().next().copied())
+                        .flatten()
+                        .filter(|id| {
+                            matches!(
+                                self.graph.nodes.get(id).map(|n| &n.node_type),
+                                Some(NodeType::CustomNodeInstance { .. })
+                            )
+                        });
+                    if ui
+                        .add_enabled(
+                            single_instance.is_some(),
+                            egui::Button::new("Ungroup Custom Node"),
+                        )
+                        .clicked()
+                    {
+                        if let Some(id) = single_instance {
+                            self.ungroup_custom_node(id);
+                        }
                         ui.close_menu();
                     }
                 });

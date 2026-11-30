@@ -48,12 +48,30 @@ pub struct CustomNodeFile {
     pub inputs: Vec<CustomNodePort>,
     #[serde(default)]
     pub outputs: Vec<CustomNodePort>,
+    /// Inner nodes whose widgets every instance shows and can set for
+    /// itself (see `CustomNodeInstance::overrides`). Not written when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameters: Vec<CustomNodeParameter>,
+}
+
+/// An inner node exposed as a parameter on every instance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomNodeParameter {
+    /// The inner node's id in the definition.
+    pub node: NodeId,
+    /// Label shown on instances.
+    pub label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomNodePort {
     pub name: String,
     pub kind: String,
+    /// Stable identity: the id of the `CustomInput` / `CustomOutput` node
+    /// inside the definition. Instances match ports by it first, so a
+    /// renamed port keeps its wires. Absent in older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<NodeId>,
 }
 
 /// Build a custom node's external interface from its internal graph.
@@ -72,10 +90,12 @@ pub fn custom_node_interface(graph: &Graph) -> (Vec<CustomNodePort>, Vec<CustomN
             crate::graph::NodeType::CustomInput { name, kind } => inputs.push(CustomNodePort {
                 name: name.clone(),
                 kind: format!("{:?}", kind),
+                id: Some(node.id),
             }),
             crate::graph::NodeType::CustomOutput { name, kind } => outputs.push(CustomNodePort {
                 name: name.clone(),
                 kind: format!("{:?}", kind),
+                id: Some(node.id),
             }),
             _ => {}
         }
@@ -122,6 +142,7 @@ pub fn save_custom_node_as_with_digest(
         graph: graph.clone(),
         inputs,
         outputs,
+        parameters: graph.exposed_parameters(),
     };
     // `save` also refuses published Library package versions.
     let digest = file.save_with_digest(destination)?;
@@ -704,6 +725,7 @@ mod dependency_tests {
             graph: Graph::new(),
             inputs: Vec::new(),
             outputs: Vec::new(),
+            parameters: Vec::new(),
         }
     }
 
@@ -717,6 +739,7 @@ mod dependency_tests {
                 inputs: Vec::new(),
                 outputs: Vec::new(),
                 package: None,
+                overrides: Default::default(),
             },
             [0.0, 0.0],
         );
@@ -872,6 +895,7 @@ mod dependency_tests {
                 inputs: Vec::new(),
                 outputs: Vec::new(),
                 package: None,
+                overrides: Default::default(),
             },
             [0.0, 0.0],
         );

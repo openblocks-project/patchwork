@@ -743,7 +743,9 @@ fn packages_need_their_own_approval_recorded_separately() {
         outputs: vec![CustomNodePort {
             name: "out".into(),
             kind: "Number".into(),
+            id: None,
         }],
+        parameters: Vec::new(),
     }
     .save(&source)
     .unwrap();
@@ -756,12 +758,14 @@ fn packages_need_their_own_approval_recorded_separately() {
             outputs: vec![CustomNodePort {
                 name: "out".into(),
                 kind: "Number".into(),
+                id: None,
             }],
             package: Some(InstancePackageRef {
                 id: version.manifest.id.clone(),
                 version: version.version.to_string(),
                 entry: version.manifest.entry.clone(),
             }),
+            overrides: Default::default(),
         },
         [0.0, 0.0],
     );

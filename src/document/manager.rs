@@ -162,6 +162,7 @@ impl DocumentManager {
             .expect("Newly created document must exist");
 
         document.graph = custom_node.graph;
+        document.graph.definition_parameters = custom_node.parameters;
         // P4.1: published package versions open read-only.
         // Published packages and their bundled dependencies are read-only.
         document.read_only = crate::library::package::is_inside_published_package(&canonical_path);
@@ -291,6 +292,7 @@ mod tests {
             inputs: Vec::new(),
             outputs: Vec::new(),
             package: None,
+            overrides: Default::default(),
         }
     }
 
@@ -307,6 +309,7 @@ mod tests {
                 graph: Graph::new(),
                 inputs: Vec::new(),
                 outputs: Vec::new(),
+                parameters: Vec::new(),
             }
             .save(path)
             .unwrap();
@@ -393,7 +396,9 @@ mod stage0_tests {
             outputs: vec![CustomNodePort {
                 name: "out".into(),
                 kind: "Number".into(),
+                id: None,
             }],
+            parameters: Vec::new(),
         }
         .save(path)
         .unwrap();
@@ -543,7 +548,9 @@ mod save_as_tests {
             outputs: vec![CustomNodePort {
                 name: output.into(),
                 kind: "Number".into(),
+                id: None,
             }],
+            parameters: Vec::new(),
         }
         .save(path)
         .unwrap();
@@ -653,6 +660,7 @@ mod save_as_tests {
                 inputs: Vec::new(),
                 outputs: Vec::new(),
                 package: None,
+                overrides: Default::default(),
             },
             [0.0, 0.0],
         );
@@ -758,6 +766,7 @@ mod quit_lock_tests {
             graph: Graph::new(),
             inputs: Vec::new(),
             outputs: Vec::new(),
+            parameters: Vec::new(),
         }
         .save(&path)
         .unwrap();

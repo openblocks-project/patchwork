@@ -2071,6 +2071,7 @@ impl super::PatchworkApp {
                 graph: self.graph.clone(),
                 inputs,
                 outputs,
+                parameters: self.graph.exposed_parameters(),
             };
             // Reject recursive dependencies before overwriting the .pwnode file.
             if let Err(error) =
@@ -2767,6 +2768,7 @@ mod session_tests {
             graph,
             inputs: Vec::new(),
             outputs: Vec::new(),
+            parameters: Vec::new(),
         }
         .save(path)
         .unwrap();
@@ -3184,6 +3186,7 @@ mod shutdown_tests {
             graph,
             inputs: Vec::new(),
             outputs: Vec::new(),
+            parameters: Vec::new(),
         }
         .save(path)
         .unwrap();
@@ -3570,7 +3573,9 @@ mod package_reference_tests {
             outputs: vec![CustomNodePort {
                 name: "out".into(),
                 kind: "Number".into(),
+                id: None,
             }],
+            parameters: Vec::new(),
         }
         .save(&source)
         .unwrap();
@@ -3592,8 +3597,10 @@ mod package_reference_tests {
                 outputs: vec![CustomNodePort {
                     name: "out".into(),
                     kind: "Number".into(),
+                    id: None,
                 }],
                 package: Some(reference.clone()),
+                overrides: Default::default(),
             },
             [0.0, 0.0],
         );
@@ -3817,6 +3824,7 @@ mod project_bundle_tests {
                 vec![crate::document::CustomNodePort {
                     name: "out".into(),
                     kind: "Number".into(),
+                    id: None,
                 }]
             } else {
                 CustomNodeFile::load(Path::new(file)).unwrap().outputs
@@ -3827,6 +3835,7 @@ mod project_bundle_tests {
                     inputs: Vec::new(),
                     outputs,
                     package: package.clone(),
+                    overrides: Default::default(),
                 },
                 [0.0, index as f32 * 100.0],
             );
@@ -4486,6 +4495,7 @@ mod portable_save_sync_tests {
                 inputs: Vec::new(),
                 outputs,
                 package,
+                overrides: Default::default(),
             },
             [0.0, 0.0],
         )
@@ -4952,6 +4962,7 @@ mod snapshot_version_tests {
                 inputs: Vec::new(),
                 outputs,
                 package: Some(stored(&v1)),
+                overrides: Default::default(),
             },
             [0.0, 0.0],
         );
@@ -5031,6 +5042,7 @@ mod snapshot_version_tests {
                 inputs: Vec::new(),
                 outputs: Vec::new(),
                 package: Some(stored(&v1)),
+                overrides: Default::default(),
             },
             [0.0, 0.0],
         );
@@ -5113,6 +5125,7 @@ mod version_switch_app_tests {
                 file.inputs.push(CustomNodePort {
                     name: "trim".into(),
                     kind: "Number".into(),
+                    id: None,
                 });
             }
             file.save(&path).unwrap();
@@ -5165,6 +5178,7 @@ mod version_switch_app_tests {
                 inputs: interface.inputs,
                 outputs: interface.outputs,
                 package: Some(stored(&vs.v1)),
+                overrides: Default::default(),
             },
             [0.0, 0.0],
         );
@@ -5391,6 +5405,7 @@ mod version_switch_fix_tests {
             file.inputs.push(CustomNodePort {
                 name: "trim".into(),
                 kind: "Number".into(),
+                id: None,
             });
         }
         file.save(&path).unwrap();
@@ -5443,6 +5458,7 @@ mod version_switch_fix_tests {
             inputs: interface.inputs,
             outputs: interface.outputs,
             package: Some(stored(&vs.v1)),
+            overrides: Default::default(),
         }
     }
 
@@ -5610,6 +5626,7 @@ mod version_switch_fix_tests {
             inputs.push(CustomNodePort {
                 name: "extra".into(),
                 kind: "Number".into(),
+                id: None,
             });
         }
         let before = state(&extra);
@@ -5944,6 +5961,7 @@ mod node_token_tests {
             graph: graph.clone(),
             inputs,
             outputs,
+            parameters: Vec::new(),
         }
         .save(&path)
         .unwrap();

@@ -142,6 +142,7 @@ fn unknown_nodes_survive_clone_undo_save_and_reopen() {
         graph: graph.clone(),
         inputs: Vec::new(),
         outputs: Vec::new(),
+        parameters: Vec::new(),
     }
     .save(&path)
     .unwrap();

@@ -2183,6 +2183,7 @@ pub fn render_content(
             inputs,
             outputs,
             package,
+            ..
         } => {
             // P4.2 Stage 2: a packaged node is identified by its package.
             if let Some(package) = package {

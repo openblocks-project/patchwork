@@ -807,6 +807,7 @@ mod tests {
             graph: crate::graph::Graph::new(),
             inputs: Vec::new(),
             outputs: Vec::new(),
+            parameters: Vec::new(),
         };
         let legacy_file = legacy.join("Legacy.pwnode");
         file.save(&legacy_file).unwrap();

@@ -12,6 +12,7 @@ fn port(name: &str, kind: &str) -> CustomNodePort {
     CustomNodePort {
         name: name.into(),
         kind: kind.into(),
+        id: None,
     }
 }
 
@@ -30,6 +31,7 @@ fn interface_node(
         graph: Graph::new(),
         inputs: inputs.iter().map(|(n, k)| port(n, k)).collect(),
         outputs: outputs.iter().map(|(n, k)| port(n, k)).collect(),
+        parameters: Vec::new(),
     }
     .save(&path)
     .unwrap();
@@ -89,6 +91,7 @@ fn add_instance(graph: &mut Graph, v: &VerifiedPackage) -> NodeId {
             inputs: interface.inputs,
             outputs: interface.outputs,
             package: Some(stored(v)),
+            overrides: Default::default(),
         },
         [0.0, 0.0],
     )
@@ -117,6 +120,7 @@ fn instance(
             package,
             inputs,
             outputs,
+            ..
         } => (
             file.clone(),
             package.clone(),
@@ -470,6 +474,7 @@ fn unpackaged_instances_have_no_versions() {
             inputs: Vec::new(),
             outputs: Vec::new(),
             package: None,
+            overrides: Default::default(),
         },
         [0.0, 0.0],
     );

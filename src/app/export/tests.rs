@@ -588,8 +588,10 @@ fn packages_and_nested_dependencies_are_bundled_and_verified() {
             outputs: vec![crate::document::CustomNodePort {
                 name: "out0".into(),
                 kind: "Number".into(),
+                id: None,
             }],
             package,
+            overrides: Default::default(),
         },
         [0.0, 300.0],
     );
@@ -643,8 +645,10 @@ fn path_only_custom_nodes_inside_the_project_travel_with_it() {
             outputs: vec![crate::document::CustomNodePort {
                 name: "out".into(),
                 kind: "Number".into(),
+                id: None,
             }],
             package: None,
+            overrides: Default::default(),
         },
         [0.0, 0.0],
     );
@@ -670,8 +674,10 @@ fn path_only_custom_nodes_inside_the_project_travel_with_it() {
             outputs: vec![crate::document::CustomNodePort {
                 name: "out".into(),
                 kind: "Number".into(),
+                id: None,
             }],
             package: None,
+            overrides: Default::default(),
         },
         [0.0, 0.0],
     );
@@ -699,6 +705,7 @@ fn nested_path_only_custom_nodes_are_found_before_anything_runs() {
             inputs: Vec::new(),
             outputs: Vec::new(),
             package: None,
+            overrides: Default::default(),
         },
         [0.0, 0.0],
     );
@@ -892,6 +899,7 @@ fn corrupt_or_unauthorized_packages_are_refused() {
             inputs: Vec::new(),
             outputs: Vec::new(),
             package,
+            overrides: Default::default(),
         },
         [0.0, 0.0],
     );

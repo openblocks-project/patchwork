@@ -145,6 +145,7 @@ fn instance(package: &VerifiedPackage) -> NodeType {
             version: package.version.to_string(),
             entry: package.manifest.entry.clone(),
         }),
+        overrides: Default::default(),
     }
 }
 
@@ -795,6 +796,7 @@ fn loose_instance(path: &std::path::Path) -> NodeType {
         inputs: interface.inputs,
         outputs: interface.outputs,
         package: None,
+        overrides: Default::default(),
     }
 }
 

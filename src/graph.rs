@@ -598,6 +598,13 @@ pub enum NodeType {
         /// so their serialization is unchanged.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         package: Option<crate::library::resolve::InstancePackageRef>,
+
+        /// This instance's own values for the definition's exposed
+        /// parameters: the saved state (`NodeType`) of an inner node, by its
+        /// id in the definition. Applied whenever the runtime (re)loads.
+        /// Not written when empty, so other instances serialize unchanged.
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        overrides: std::collections::BTreeMap<NodeId, serde_json::Value>,
     },
     Slider {
         value: f32,
@@ -2671,7 +2678,9 @@ pub struct Connection {
 #[cfg(test)]
 mod capability_tests;
 /// P2: Custom node grouping (selection → reusable .pwnode).
+pub mod expand;
 pub mod group;
+pub mod instance;
 #[cfg(test)]
 mod permission_tests;
 pub mod version;
@@ -2725,6 +2734,14 @@ fn remap_custom_port(
 ) -> Option<usize> {
     let old = old_ports.get(old_index)?;
 
+    // A port keeps its identity (its interface node in the definition)
+    // across renames and type changes.
+    if let Some(id) = old.id {
+        if let Some(index) = new_ports.iter().position(|p| p.id == Some(id)) {
+            return Some(index);
+        }
+    }
+
     if old_ports.iter().filter(|p| p.name == old.name).count() == 1 {
         let mut matches = new_ports
             .iter()
@@ -2742,6 +2759,47 @@ fn remap_custom_port(
     }
 
     None
+}
+
+/// A loaded definition's name and exposed parameters, for its instance.
+#[derive(Debug, Clone, Default)]
+pub struct CustomDetails {
+    pub name: String,
+    pub parameters: Vec<crate::document::CustomNodeParameter>,
+    /// Overrides kept on the instance whose inner node no longer exists (or
+    /// is now a different type); never applied, never silently deleted.
+    pub stale_overrides: Vec<NodeId>,
+}
+
+/// Whether two node types are the same kind of node (an override saved
+/// for one may be applied to the other).
+fn same_node_kind(a: &NodeType, b: &NodeType) -> bool {
+    match (a, b) {
+        (NodeType::Dynamic { inner: x }, NodeType::Dynamic { inner: y }) => {
+            x.node.type_tag() == y.node.type_tag()
+        }
+        _ => std::mem::discriminant(a) == std::mem::discriminant(b),
+    }
+}
+
+/// Apply an instance's overrides to its freshly loaded runtime. Returns
+/// the inner ids whose override could not be applied.
+pub(crate) fn apply_instance_overrides(
+    runtime: &mut Graph,
+    overrides: &std::collections::BTreeMap<NodeId, serde_json::Value>,
+) -> Vec<NodeId> {
+    let mut stale = Vec::new();
+    for (&inner, state) in overrides {
+        let Some(node) = runtime.nodes.get_mut(&inner) else {
+            stale.push(inner);
+            continue;
+        };
+        match serde_json::from_value::<NodeType>(state.clone()) {
+            Ok(value) if same_node_kind(&value, &node.node_type) => node.node_type = value,
+            _ => stale.push(inner),
+        }
+    }
+    stale
 }
 
 /// Resolve a custom-node file reference to a canonical path.
@@ -2858,6 +2916,15 @@ pub struct Graph {
     /// permission"). The instance, its ports and connections are kept.
     #[serde(skip)]
     custom_blocked: HashMap<NodeId, crate::library::trust::authorize::Blocked>,
+    /// In a custom-node definition (a definition tab): the inner nodes it
+    /// exposes as parameters on its instances. Saved in the `.pwnode`
+    /// (`CustomNodeFile::parameters`), not as part of the graph.
+    #[serde(skip)]
+    pub definition_parameters: Vec<crate::document::CustomNodeParameter>,
+    /// What each loaded instance's definition says about itself (name,
+    /// exposed parameters) and overrides that no longer apply.
+    #[serde(skip)]
+    custom_details: HashMap<NodeId, CustomDetails>,
     /// P4.3.2E1: whether this graph, when it is the editor's top-level
     /// graph, may run. Never saved. A deserialized graph is `Unverified`
     /// until a loader identifies it; `Graph::new()` is `Authored`.
@@ -2905,6 +2972,9 @@ pub struct Graph {
     #[serde(skip)]
     #[allow(dead_code)]
     pub audio_params_dirty: bool,
+    /// Custom nodes expanded for execution (runtime only; see `expand`).
+    #[serde(skip)]
+    pub(crate) expand: expand::ExpandState,
 }
 
 impl Graph {
@@ -2919,6 +2989,8 @@ impl Graph {
             custom_package_paths: HashMap::new(),
             custom_file_in_package: HashMap::new(),
             custom_blocked: HashMap::new(),
+            custom_details: HashMap::new(),
+            definition_parameters: Vec::new(),
             content: crate::library::trust::content::ContentState::Authored,
             content_basis: None,
             capabilities: crate::capability::Scope::default(),
@@ -2931,6 +3003,7 @@ impl Graph {
             topo_dirty: true,
             audio_topology_dirty: true,
             audio_params_dirty: false,
+            expand: Default::default(),
         }
     }
     /// Get the PortKind for a specific port on a node.
@@ -3031,12 +3104,14 @@ impl Graph {
         }
         self.nodes.remove(&id);
         // Remove the cached runtime when a custom-node instance is deleted.
-        self.custom_runtimes.remove(&id);
+        self.discard_runtime(id);
         self.custom_runtime_modified.remove(&id);
         self.custom_runtime_failures.remove(&id);
         self.custom_package_paths.remove(&id);
         self.custom_file_in_package.remove(&id);
         self.custom_blocked.remove(&id);
+        self.custom_details.remove(&id);
+        self.definition_parameters.retain(|p| p.node != id);
         self.connections
             .retain(|c| c.from_node != id && c.to_node != id);
         crate::node_errors::remove_for(id);
@@ -3917,6 +3992,10 @@ impl Graph {
             if self.nodes.get(&id).map(|n| n.bypassed).unwrap_or(false) {
                 continue;
             }
+            // An expanded instance's inner nodes run in this graph instead.
+            if self.is_expanded_instance(id) {
+                continue;
+            }
             let inputs = self.collect_inputs(id, &values);
 
             let custom_file = self.nodes.get(&id).and_then(|node| {
@@ -3931,6 +4010,7 @@ impl Graph {
                 match self.ensure_custom_runtime(id, &file, package.as_ref()) {
                     Ok(()) => {
                         let (rights, label) = self.runtime_rights(id);
+                        let restricted = rights != self.parent_rights();
                         if let Some(runtime) = self.custom_runtimes.get_mut(&id) {
                             runtime.capabilities.ensure(rights, &label);
                             let mut input_nodes: Vec<NodeId> = runtime
@@ -3965,6 +4045,22 @@ impl Graph {
                             let outputs = runtime.collect_custom_outputs(&internal_values);
                             for (port, value) in outputs.into_iter().enumerate() {
                                 values.insert((id, port), value);
+                            }
+                            // The nested evaluator runs only the scalar kernel:
+                            // say so instead of letting such nodes do nothing.
+                            let unsupported = if restricted {
+                                Self::nested_unsupported_types(runtime)
+                            } else {
+                                Vec::new()
+                            };
+                            if !unsupported.is_empty() {
+                                crate::node_errors::report_for(
+                                    id,
+                                    format!(
+                                        "Runs restricted (its permissions are narrower than                                          this document's): {} inside it do not run.",
+                                        unsupported.join(", ")
+                                    ),
+                                );
                             }
                         }
                     }
@@ -4009,6 +4105,9 @@ impl Graph {
                     }
 
                     if self.nodes.get(&id).map(|n| n.bypassed).unwrap_or(false) {
+                        continue;
+                    }
+                    if self.is_expanded_instance(id) {
                         continue;
                     }
                     let inputs = self.collect_inputs(id, &values);
@@ -4119,8 +4218,18 @@ impl Graph {
             return report;
         };
 
-        // Nothing to do when the interface is unchanged.
-        if *inputs == new_inputs && *outputs == new_outputs {
+        // Nothing to do when the interface is unchanged. An older instance
+        // only learns its ports' identities (no wires move).
+        let same = |a: &[crate::document::CustomNodePort],
+                    b: &[crate::document::CustomNodePort]| {
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(x, y)| {
+                    x.name == y.name && x.kind == y.kind && (x.id.is_none() || x.id == y.id)
+                })
+        };
+        if same(inputs, &new_inputs) && same(outputs, &new_outputs) {
+            *inputs = new_inputs;
+            *outputs = new_outputs;
             return report;
         }
 
@@ -4214,7 +4323,7 @@ impl Graph {
 
         for id in instance_ids {
             report.merge(self.sync_custom_ports(id, inputs.to_vec(), outputs.to_vec()));
-            self.custom_runtimes.remove(&id);
+            self.discard_runtime(id);
             self.custom_runtime_modified.remove(&id);
             self.custom_runtime_failures.remove(&id);
             self.custom_package_paths.remove(&id);
@@ -4246,7 +4355,7 @@ impl Graph {
 
         let mut count = 0;
         for id in matching {
-            if self.custom_runtimes.remove(&id).is_some() {
+            if self.discard_runtime(id) {
                 count += 1;
             }
             self.custom_runtime_modified.remove(&id);
@@ -4305,7 +4414,7 @@ impl Graph {
             return false;
         }
         *current = file.to_string();
-        self.custom_runtimes.remove(&id);
+        self.discard_runtime(id);
         self.custom_runtime_modified.remove(&id);
         self.custom_runtime_failures.remove(&id);
         self.custom_package_paths.remove(&id);
@@ -4354,7 +4463,7 @@ impl Graph {
             .map(|(&id, _)| id)
             .collect();
         for id in packaged {
-            self.custom_runtimes.remove(&id);
+            self.discard_runtime(id);
             self.custom_runtime_modified.remove(&id);
             self.custom_runtime_failures.remove(&id);
         }
@@ -4380,7 +4489,7 @@ impl Graph {
             .map(|(&id, _)| id)
             .collect();
         for id in packaged {
-            self.custom_runtimes.remove(&id);
+            self.discard_runtime(id);
             self.custom_runtime_modified.remove(&id);
         }
         self.custom_runtime_failures.clear();
@@ -4739,7 +4848,7 @@ impl Graph {
             // The previous runtime (if any) belongs to a file that no longer
             // loads; drop it and remember the failure. The instance itself
             // (ports, connections, references) is left untouched.
-            self.custom_runtimes.remove(&instance_id);
+            self.discard_runtime(instance_id);
             self.custom_runtime_modified.remove(&instance_id);
             self.custom_package_paths.remove(&instance_id);
             let blocked = self
@@ -4965,7 +5074,7 @@ impl Graph {
                         }
                         _ => {
                             // Dropping the runtime revokes its context.
-                            self.custom_runtimes.remove(&id);
+                            self.discard_runtime(id);
                             self.custom_runtime_modified.remove(&id);
                             continue;
                         }
@@ -5091,7 +5200,24 @@ impl Graph {
         // package references resolve against the same locations.
         let mut runtime = custom.graph;
         runtime.package_resolver = child_resolver;
-        self.custom_runtimes.insert(instance_id, Box::new(runtime));
+        // This instance's own parameter values.
+        let overrides = match self.nodes.get(&instance_id).map(|n| &n.node_type) {
+            Some(NodeType::CustomNodeInstance { overrides, .. }) => overrides.clone(),
+            _ => Default::default(),
+        };
+        let stale_overrides = apply_instance_overrides(&mut runtime, &overrides);
+        self.custom_details.insert(
+            instance_id,
+            CustomDetails {
+                name: custom.name,
+                parameters: custom.parameters,
+                stale_overrides,
+            },
+        );
+        if let Some(mut previous) = self.custom_runtimes.insert(instance_id, Box::new(runtime)) {
+            previous.revoke_capabilities();
+            self.expand.graveyard.push((instance_id, previous));
+        }
 
         self.custom_runtime_modified.insert(
             instance_id,
@@ -5249,6 +5375,7 @@ mod custom_node_sync_tests {
         CustomNodePort {
             name: name.to_string(),
             kind: kind.to_string(),
+            id: None,
         }
     }
 
@@ -5258,6 +5385,7 @@ mod custom_node_sync_tests {
             inputs,
             outputs,
             package: None,
+            overrides: Default::default(),
         }
     }
 
@@ -5477,7 +5605,9 @@ mod custom_runtime_cache_tests {
             outputs: vec![CustomNodePort {
                 name: output.into(),
                 kind: "Number".into(),
+                id: None,
             }],
+            parameters: Vec::new(),
         };
         file.save(path).unwrap();
     }
@@ -5490,6 +5620,7 @@ mod custom_runtime_cache_tests {
                 inputs: Vec::new(),
                 outputs: Vec::new(),
                 package: None,
+                overrides: Default::default(),
             },
             [0.0, 0.0],
         );
@@ -5757,6 +5888,7 @@ mod package_reference_tests {
         CustomNodePort {
             name: name.into(),
             kind: "Number".into(),
+            id: None,
         }
     }
 
@@ -5770,6 +5902,7 @@ mod package_reference_tests {
             graph: Graph::new(),
             inputs: vec![port("in")],
             outputs: vec![port("out")],
+            parameters: Vec::new(),
         }
         .save(&path)
         .unwrap();
@@ -5806,6 +5939,7 @@ mod package_reference_tests {
                 inputs: vec![port("in")],
                 outputs: vec![port("out")],
                 package,
+                overrides: Default::default(),
             },
             [0.0, 0.0],
         );
@@ -5815,6 +5949,7 @@ mod package_reference_tests {
                 inputs: vec![port("in")],
                 outputs: vec![port("out")],
                 package: None,
+                overrides: Default::default(),
             },
             [200.0, 0.0],
         );
@@ -5832,6 +5967,7 @@ mod package_reference_tests {
                 inputs,
                 outputs,
                 package,
+                ..
             } => (
                 file.clone(),
                 inputs.iter().map(|p| p.name.clone()).collect(),
@@ -6141,6 +6277,7 @@ mod package_reference_tests {
             graph: Graph::new(),
             inputs: Vec::new(),
             outputs: Vec::new(),
+            parameters: Vec::new(),
         };
         let foreign = if cfg!(windows) {
             "/home/someone/.patchwork/library/packages/x/1.0.0/Gain.pwnode"
@@ -6153,6 +6290,7 @@ mod package_reference_tests {
                 inputs: vec![port("in")],
                 outputs: vec![port("out")],
                 package: Some(reference.clone()),
+                overrides: Default::default(),
             },
             [0.0, 0.0],
         );
@@ -6169,6 +6307,7 @@ mod package_reference_tests {
                 inputs: Vec::new(),
                 outputs: Vec::new(),
                 package: None,
+                overrides: Default::default(),
             },
             [0.0, 0.0],
         );

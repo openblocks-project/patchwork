@@ -180,6 +180,7 @@ impl PatchworkApp {
             graph: extraction.graph.clone(),
             inputs: extraction.inputs.clone(),
             outputs: extraction.outputs.clone(),
+            parameters: Vec::new(),
         };
         match file.save_with_digest(&path) {
             // P4.3.2E1: the new custom node inherits the provenance of the
@@ -241,7 +242,55 @@ impl PatchworkApp {
 
     /// Release editor-side resources held for a node about to be removed
     /// (mirrors the cleanup performed by node deletion).
-    fn release_node_resources(&mut self, id: NodeId) {
+    /// P2: replace a custom-node instance by its definition's nodes (with
+    /// this instance's parameter values), as one undo step.
+    pub(super) fn ungroup_custom_node(&mut self, id: NodeId) {
+        if !self.require_editable("Ungroup") {
+            return;
+        }
+        if let Err(error) = self.graph.ungroup_precheck(id) {
+            self.toast_error(error);
+            return;
+        }
+        self.push_undo();
+        match self.graph.ungroup_instance(id) {
+            Ok(new_nodes) => {
+                self.release_node_resources(id);
+                self.selected_nodes = new_nodes.iter().copied().collect();
+                self.toast_info(format!(
+                    "Ungrouped into {} node(s). The custom node file is unchanged.",
+                    new_nodes.len()
+                ));
+            }
+            Err(error) => self.toast_error(error),
+        }
+    }
+
+    /// P2: in a definition tab, expose (or stop exposing) a node's widgets
+    /// as a parameter every instance can set for itself.
+    pub(super) fn toggle_exposed_parameter(&mut self, id: NodeId) {
+        if !self.require_editable("Expose as Parameter") {
+            return;
+        }
+        let label = if self.graph.is_exposed(id) {
+            None
+        } else {
+            Some(
+                self.graph
+                    .nodes
+                    .get(&id)
+                    .map(|n| {
+                        use crate::node_trait::NodeBehavior;
+                        n.node_type.title().to_string()
+                    })
+                    .unwrap_or_default(),
+            )
+        };
+        self.push_undo();
+        self.graph.set_exposed(id, label);
+    }
+
+    pub(super) fn release_node_resources(&mut self, id: NodeId) {
         self.midi.cleanup_node(id);
         self.serial.cleanup_node(id);
         self.osc.cleanup_node(id);
@@ -271,6 +320,21 @@ impl PatchworkApp {
 
     /// Custom nodes belonging to the current project: files created by
     /// grouping this session plus every .pwnode referenced by the active graph.
+    /// [`scan_project_folder`], cached for two seconds (the palette asks
+    /// every frame).
+    fn scan_project_nodes(&self, dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut cache = self.project_node_scan.borrow_mut();
+        let now = std::time::Instant::now();
+        if let Some((cached_dir, at, paths)) = cache.as_ref() {
+            if cached_dir == dir && now.duration_since(*at) < std::time::Duration::from_secs(2) {
+                return paths.clone();
+            }
+        }
+        let paths = scan_project_folder(dir);
+        *cache = Some((dir.to_path_buf(), now, paths.clone()));
+        paths
+    }
+
     pub(super) fn project_node_paths(&self) -> Vec<std::path::PathBuf> {
         let mut seen = std::collections::HashSet::new();
         let mut paths = Vec::new();
@@ -279,10 +343,39 @@ impl PatchworkApp {
             .nodes
             .values()
             .filter_map(|n| match &n.node_type {
-                NodeType::CustomNodeInstance { file, .. } => Some(std::path::PathBuf::from(file)),
+                // Library packages are listed under Library, not here.
+                NodeType::CustomNodeInstance {
+                    file,
+                    package: None,
+                    ..
+                } => Some(std::path::PathBuf::from(file)),
                 _ => None,
             });
-        for path in self.project_custom_nodes.iter().cloned().chain(referenced) {
+        // The project's own custom nodes: every .pwnode in its folder, so
+        // the list survives restarts and belongs to this project only.
+        let project_dir = self
+            .project_path
+            .as_ref()
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_dir());
+        let in_folder = match &project_dir {
+            Some(dir) => self.scan_project_nodes(dir),
+            None => Vec::new(),
+        };
+        // Nodes made this session belong to the project they were saved in
+        // (an Untitled project lists the ones made while it was open).
+        let session = self
+            .project_custom_nodes
+            .iter()
+            .filter(|p| match &project_dir {
+                Some(dir) => p.parent().is_some_and(|parent| same_dir(parent, dir)),
+                None => true,
+            });
+        for path in in_folder
+            .into_iter()
+            .chain(session.cloned())
+            .chain(referenced)
+        {
             if !path.is_file() {
                 continue;
             }
@@ -298,6 +391,41 @@ impl PatchworkApp {
         });
         paths
     }
+}
+
+fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let canonical =
+        |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    canonical(a) == canonical(b)
+}
+
+/// `.pwnode` files in a project folder and its direct subfolders, except
+/// the bundled Library packages (`packages/`), which appear under Library.
+pub(super) fn scan_project_folder(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let is_node = |p: &std::path::Path| {
+        p.is_file()
+            && p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("pwnode"))
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if is_node(&path) {
+            found.push(path);
+        } else if path.is_dir()
+            && !path.file_name().is_some_and(|n| {
+                n.eq_ignore_ascii_case("packages") || n.to_string_lossy().starts_with('.')
+            })
+        {
+            if let Ok(inner) = std::fs::read_dir(&path) {
+                found.extend(inner.flatten().map(|e| e.path()).filter(|p| is_node(p)));
+            }
+        }
+    }
+    found
 }
 
 fn show_group_error(message: &str) {
