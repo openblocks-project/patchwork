@@ -65,6 +65,27 @@ impl Graph {
         }
     }
 
+    /// What an instance's missing definition is: the file it looks for
+    /// (ordinary custom nodes), or its package reference when that version
+    /// cannot be found. `None` when it loads, or fails for another reason.
+    pub fn missing_definition(&self, instance: NodeId) -> Option<MissingDefinition> {
+        let NodeType::CustomNodeInstance { file, package, .. } =
+            &self.nodes.get(&instance)?.node_type
+        else {
+            return None;
+        };
+        match package {
+            None => (!file.is_empty() && !std::path::Path::new(file).is_file())
+                .then(|| MissingDefinition::File(file.clone())),
+            Some(reference) => {
+                let failed = self.custom_runtime_failures.contains_key(&instance)
+                    && !self.custom_blocked.contains_key(&instance)
+                    && !self.custom_runtimes.contains_key(&instance);
+                failed.then(|| MissingDefinition::Package(reference.to_string()))
+            }
+        }
+    }
+
     /// The loaded definition details of an instance (name, parameters).
     pub fn custom_details(&self, instance: NodeId) -> Option<&CustomDetails> {
         self.custom_details.get(&instance)
@@ -303,6 +324,15 @@ impl Graph {
         }
         Ok(inner_ids.iter().map(|i| new_id[i]).collect())
     }
+}
+
+/// A custom node's definition that cannot be found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MissingDefinition {
+    /// An ordinary custom node's file.
+    File(String),
+    /// A Library package version (`id@version/entry`).
+    Package(String),
 }
 
 fn is_interface(node_type: &NodeType) -> bool {

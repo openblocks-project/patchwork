@@ -1383,4 +1383,96 @@ mod provenance {
         trust.revoke_grant(&identity).unwrap();
         assert!(authorize_entry(&policy, &entry, &resolver).is_err());
     }
+
+    /// P4: a downloaded node does nothing until it is granted; once it and
+    /// its dependency are granted it runs in a project and produces its
+    /// output (nested evaluation and as the editor runs it, expanded).
+    #[test]
+    fn an_installed_node_runs_once_granted_and_produces_its_output() {
+        use crate::graph::{Graph, NodeType, PortValue};
+        use crate::library::trust::authorize::{TrustPolicy, authorize_entry};
+        let f = fx("mk_runs");
+        let files = chain_files(&f, |_| {});
+        let bytes = envelope("acme.chain", "1.0.0", &files);
+        let (package, version) = listing(
+            "acme.chain",
+            "1.0.0",
+            "Chain.pwnode",
+            1,
+            &["network"],
+            &bytes,
+            files.len(),
+        );
+        let trust = store(&f);
+        let (installed, _) = install_and_record(
+            &trust,
+            &Serve {
+                bytes: bytes.clone(),
+                cancel: None,
+            },
+            &f.library,
+            &package,
+            &version,
+            &origin(),
+            &app(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let policy = TrustPolicy::Store(trust.clone());
+        let entry = installed.package.entry_path.clone();
+        let interface = crate::document::CustomNodeFile::load(&entry).unwrap();
+        let mut graph = Graph::new();
+        graph.set_package_environment(None, Some(f.library.clone()));
+        graph.set_trust_policy(policy.clone());
+        let id = graph.add_node(
+            NodeType::CustomNodeInstance {
+                file: entry.to_string_lossy().into_owned(),
+                inputs: interface.inputs,
+                outputs: interface.outputs,
+                package: Some(crate::library::resolve::InstancePackageRef {
+                    id: "acme.chain".into(),
+                    version: "1.0.0".into(),
+                    entry: "Chain.pwnode".into(),
+                }),
+                overrides: Default::default(),
+            },
+            [0.0, 0.0],
+        );
+        let output = |graph: &mut Graph, expanded: bool| {
+            if expanded {
+                graph.expand_custom_nodes();
+            }
+            let mut values = graph.evaluate(0.0);
+            graph.apply_expanded_outputs(&mut values);
+            graph.collapse_custom_nodes();
+            match values.get(&(id, 0)) {
+                Some(PortValue::Float(v)) => Some(*v),
+                _ => None,
+            }
+        };
+        assert_eq!(output(&mut graph, false), None, "not granted: does not run");
+        assert!(
+            graph.custom_blocked(id).is_some(),
+            "and says it needs permission"
+        );
+
+        // Grant the package and the dependency it bundles.
+        let resolver = {
+            let mut resolver =
+                crate::library::resolve::PackageResolver::new(None, Some(f.library.clone()));
+            resolver.set_trust(policy.clone());
+            resolver
+        };
+        let identity = identify(&installed.package.dir, true).unwrap().identity;
+        trust.grant(&installed.package.dir, &identity).unwrap();
+        let blocked = authorize_entry(&policy, &entry, &resolver).err().unwrap();
+        let dependency = blocked.innermost().package.clone();
+        trust
+            .grant(&dependency.dir, &dependency.identity.clone().unwrap())
+            .unwrap();
+        graph.apply_trust_change();
+        graph.expire_package_rechecks();
+        assert_eq!(output(&mut graph, false), Some(0.5), "runs and computes");
+        assert_eq!(output(&mut graph, true), Some(0.5), "as the editor runs it");
+    }
 }

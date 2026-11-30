@@ -486,3 +486,47 @@ fn unpackaged_instances_have_no_versions() {
     };
     assert!(graph.plan_version_switch(id, &target).is_err());
 }
+
+// P4: updating a Library node to another version keeps each instance's own
+// parameter values (the inner node keeps its id across versions).
+#[test]
+fn a_version_switch_keeps_the_instances_own_values() {
+    let vs = versions(
+        "s5_overrides",
+        |d| leaf(d, "Gain", 0.25),
+        |d| leaf(d, "Gain", 0.75),
+    );
+    let mut graph = graph_with(&vs.library);
+    let own = add_instance(&mut graph, &vs.v1);
+    let plain = add_instance(&mut graph, &vs.v1);
+    // The leaf's slider is its first node.
+    let state = serde_json::to_value(NodeType::Slider {
+        value: 0.9,
+        min: 0.0,
+        max: 1.0,
+        step: 0.01,
+        slider_color: [0, 0, 0],
+        label: String::new(),
+    })
+    .unwrap();
+    assert!(graph.set_instance_override(own, 1, state));
+    assert_eq!(value(&mut graph, own), Some(0.9));
+    assert_eq!(value(&mut graph, plain), Some(0.25));
+    for id in [own, plain] {
+        let plan = graph.plan_version_switch(id, &stored(&vs.v2)).unwrap();
+        graph.apply_version_switch(&plan).unwrap();
+    }
+    assert_eq!(value(&mut graph, own), Some(0.9), "its own value survives");
+    assert_eq!(
+        value(&mut graph, plain),
+        Some(0.75),
+        "the new version's value"
+    );
+    assert!(
+        graph
+            .custom_details(own)
+            .unwrap()
+            .stale_overrides
+            .is_empty()
+    );
+}

@@ -475,12 +475,27 @@ impl super::PatchworkApp {
                         let latest = pkg.latest();
                         let m = &latest.manifest;
                         let ok = latest.integrity.is_ok();
-                        let label = format!(
+                        // P4: instances here that use an older version.
+                        let newest = pkg.latest_valid();
+                        let outdated = newest
+                            .map(|v| {
+                                super::library::outdated_instances(
+                                    &self.graph,
+                                    &pkg.id,
+                                    &v.version.to_string(),
+                                )
+                                .len()
+                            })
+                            .unwrap_or(0);
+                        let mut label = format!(
                             "{} {}  v{}",
                             if ok { "📦" } else { "⚠" },
                             m.name,
                             latest.version
                         );
+                        if outdated > 0 {
+                            label.push_str(&format!("  ⬆{outdated}"));
+                        }
                         let mut hover = format!("{}@{}", m.id, latest.version);
                         if !m.description.is_empty() {
                             hover.push_str(&format!("\n{}", m.description));
@@ -491,6 +506,12 @@ impl super::PatchworkApp {
                         if let Err(error) = &latest.integrity {
                             hover.push_str(&format!("\n⚠ {error}"));
                         }
+                        if outdated > 0 {
+                            hover.push_str(&format!(
+                                "\nUpdate available: {outdated} instance(s) in this document \
+                                 use an older version (right-click to update)"
+                            ));
+                        }
                         hover.push_str("\nRight-click for other versions");
                         let response = ui.button(label).on_hover_text(hover);
                         if response.clicked() {
@@ -500,6 +521,25 @@ impl super::PatchworkApp {
                         }
                         response.context_menu(|ui| {
                             ui.label(egui::RichText::new(&m.id).small().weak());
+                            if let (Some(newest), true) = (newest, outdated > 0) {
+                                if ui
+                                    .button(format!(
+                                        "Update {outdated} instance(s) to v{}",
+                                        newest.version
+                                    ))
+                                    .clicked()
+                                {
+                                    library_action =
+                                        Some(super::library::LibraryAction::UpdateInstances(
+                                            crate::library::resolve::InstancePackageRef {
+                                                id: newest.manifest.id.clone(),
+                                                version: newest.version.to_string(),
+                                                entry: newest.manifest.entry.clone(),
+                                            },
+                                        ));
+                                    ui.close_menu();
+                                }
+                            }
                             ui.menu_button("Insert version", |ui| {
                                 for version in &pkg.versions {
                                     let text = match &version.integrity {

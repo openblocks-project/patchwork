@@ -36,6 +36,31 @@ pub(super) enum LibraryAction {
     Duplicate(std::path::PathBuf),
     /// P4.3.3: prepare a marketplace submission for this version.
     Share(Box<InstalledVersion>),
+    /// Move this document's instances of the package to this version.
+    UpdateInstances(crate::library::resolve::InstancePackageRef),
+}
+
+/// Instances in `graph` that use package `id` at another version than
+/// `version` (the newest usable one).
+pub(super) fn outdated_instances(
+    graph: &crate::graph::Graph,
+    id: &str,
+    version: &str,
+) -> Vec<crate::graph::NodeId> {
+    let mut found: Vec<crate::graph::NodeId> = graph
+        .nodes
+        .iter()
+        .filter(|(_, n)| {
+            matches!(
+                &n.node_type,
+                crate::graph::NodeType::CustomNodeInstance { package: Some(p), .. }
+                    if p.id == id && p.version != version
+            )
+        })
+        .map(|(&node, _)| node)
+        .collect();
+    found.sort_unstable();
+    found
 }
 
 impl PatchworkApp {
@@ -453,7 +478,65 @@ impl PatchworkApp {
             }
             LibraryAction::Duplicate(path) => self.duplicate_for_editing(path),
             LibraryAction::Share(version) => self.open_share_dialog(*version),
+            LibraryAction::UpdateInstances(target) => self.update_library_instances(&target),
         }
+    }
+
+    /// P4: move every instance of a Library package in this document to
+    /// `target`, as one undo step. Each instance keeps its own parameter
+    /// values (overrides are applied to the new version; any that no
+    /// longer fit are kept and shown on the node). An instance whose
+    /// switch would remove connections is left for the node's own
+    /// "Version" menu, where the change is reviewed first.
+    pub(super) fn update_library_instances(
+        &mut self,
+        target: &crate::library::resolve::InstancePackageRef,
+    ) {
+        if !self.require_editable("Update Instances") {
+            return;
+        }
+        let outdated = outdated_instances(&self.graph, &target.id, &target.version);
+        let mut plans = Vec::new();
+        let (mut review, mut failed) = (0usize, Vec::new());
+        for id in outdated {
+            match self.graph.plan_version_switch(id, target) {
+                Ok(plan) if !plan.needs_confirmation() => plans.push(plan),
+                Ok(_) => review += 1,
+                Err(error) => failed.push(error),
+            }
+        }
+        if plans.is_empty() {
+            let reason = if review > 0 {
+                format!(
+                    "{review} instance(s) would lose connections; update them one by one \
+                     from the node's Version menu to review the change."
+                )
+            } else if let Some(error) = failed.first() {
+                format!("Cannot update to v{}: {error}", target.version)
+            } else {
+                "Every instance already uses this version.".to_string()
+            };
+            self.toast_warn(reason);
+            return;
+        }
+        self.push_undo();
+        let mut updated = 0;
+        for plan in &plans {
+            match self.graph.apply_version_switch(plan) {
+                Ok(_) => updated += 1,
+                Err(error) => failed.push(error),
+            }
+        }
+        let mut message = format!("Updated {updated} instance(s) to v{}.", target.version);
+        if review > 0 {
+            message.push_str(&format!(
+                " {review} would lose connections: update them from their Version menu."
+            ));
+        }
+        if !failed.is_empty() {
+            message.push_str(&format!(" {} could not be updated.", failed.len()));
+        }
+        self.toast_info(message);
     }
 
     /// Insert a package version after re-verifying its checksum.

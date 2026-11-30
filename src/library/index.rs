@@ -39,7 +39,6 @@ impl InstalledPackage {
     }
 
     /// Newest version that passed verification (P4.2 update checks).
-    #[allow(dead_code)]
     pub fn latest_valid(&self) -> Option<&InstalledVersion> {
         self.versions.iter().find(|v| v.integrity.is_ok())
     }

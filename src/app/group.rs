@@ -266,6 +266,30 @@ impl PatchworkApp {
         }
     }
 
+    /// P4: point an instance whose definition file is missing at another
+    /// `.pwnode` (one undo step). Its ports, wires and parameter values are
+    /// kept; the file is checked (cycles, permissions) when it loads.
+    pub(super) fn locate_missing_custom_node(&mut self, id: NodeId) {
+        if !self.require_editable("Locate Custom Node") {
+            return;
+        }
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Locate Missing Custom Node")
+            .add_filter("Patchwork custom node", &["pwnode"])
+            .pick_file()
+        else {
+            return;
+        };
+        let path = std::fs::canonicalize(&path).unwrap_or(path);
+        self.push_undo();
+        if self
+            .graph
+            .retarget_custom_instance(id, &path.to_string_lossy())
+        {
+            self.toast_info(format!("Custom node now uses {}.", path.display()));
+        }
+    }
+
     /// P2: in a definition tab, expose (or stop exposing) a node's widgets
     /// as a parameter every instance can set for itself.
     pub(super) fn toggle_exposed_parameter(&mut self, id: NodeId) {

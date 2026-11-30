@@ -150,6 +150,8 @@ pub(crate) mod launch;
 // P4.3.2B: MCP loads projects with the same normalization.
 pub(crate) use io::load_project_graph;
 mod library;
+#[cfg(test)]
+mod library_tests;
 mod marketplace;
 mod menus;
 mod permissions;

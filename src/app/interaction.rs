@@ -663,6 +663,34 @@ impl super::PatchworkApp {
                                 self.pending_edit_custom_node = Some(file);
                                 keep_open = false;
                             }
+                            // P4: an instance whose definition went missing.
+                            if let Some(id) = self.context_menu_node {
+                                match self.graph.missing_definition(id) {
+                                    Some(crate::graph::instance::MissingDefinition::File(file)) => {
+                                        if icon_menu_item(ui, icons::FOLDER_OPEN, "Locate Missing Custom Node\u{2026}")
+                                            .on_hover_text(format!("Not found: {file}"))
+                                            .clicked()
+                                        {
+                                            self.locate_missing_custom_node(id);
+                                            keep_open = false;
+                                        }
+                                    }
+                                    Some(crate::graph::instance::MissingDefinition::Package(reference)) => {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{reference} is not installed: install it from the Library or Marketplace."
+                                            ))
+                                            .small()
+                                            .color(egui::Color32::from_rgb(230, 160, 60)),
+                                        );
+                                        if icon_menu_item(ui, icons::GLOBE, "Open Marketplace\u{2026}").clicked() {
+                                            self.marketplace.open = true;
+                                            keep_open = false;
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
                             // P2: put the definition's nodes back inline.
                             if icon_menu_item(ui, icons::ARROWS_OUT, "Ungroup").clicked() {
                                 if let Some(id) = self.context_menu_node {

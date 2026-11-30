@@ -416,7 +416,7 @@ impl Graph {
         }
         let report =
             self.sync_custom_ports(plan.instance, plan.inputs.clone(), plan.outputs.clone());
-        self.custom_runtimes.remove(&plan.instance);
+        self.discard_runtime(plan.instance);
         self.custom_runtime_modified.remove(&plan.instance);
         self.custom_runtime_failures.remove(&plan.instance);
         self.custom_package_paths.remove(&plan.instance);
