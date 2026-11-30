@@ -339,6 +339,8 @@ fn errors_inside_a_custom_node_are_shown_on_its_instance() {
     let dir = Dir::new("errors");
     let path = add_ten(&dir, "add_ten");
     let mut g = Graph::new();
+    // The error registry is process-wide: ids no other test uses.
+    g.use_unique_ids_for_test(731_000);
     let inst = instance(&mut g, &path, [0.0, 0.0]);
     g.expand_custom_nodes();
     let inner = *g.nodes.keys().find(|&&id| id >= EXEC_ID_BASE).unwrap();

@@ -4074,6 +4074,8 @@ impl Graph {
                     }
                 }
             } else if let Some(node) = self.nodes.get_mut(&id) {
+                // A node inside a custom node runs in its own context.
+                let _node_rights = crate::capability::enter_node(id);
                 Self::evaluate_node(
                     id,
                     &mut node.node_type,
@@ -4176,6 +4178,7 @@ impl Graph {
                         }
                     } else if let Some(node) = self.nodes.get_mut(&id) {
                         // Existing execution path for normal nodes.
+                        let _node_rights = crate::capability::enter_node(id);
                         Self::evaluate_node(
                             id,
                             &mut node.node_type,

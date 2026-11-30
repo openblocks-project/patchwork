@@ -16,11 +16,11 @@
 //! connections, so drawing, undo, saving and editing only ever see the
 //! document.
 //!
-//! An instance is expanded only when its runtime's rights include the
-//! rights of the graph containing it, at every level, so running its nodes
-//! in the parent's capability context grants nothing new. Other instances
-//! (packages granted less than the document) keep the nested evaluator and
-//! its narrower capability context.
+//! Every loaded, allowed instance is expanded. An inner node of a custom
+//! node approved for less than the document keeps its custom node's own
+//! (narrower) capability context: it is registered with
+//! `capability::set_node_context`, and the graph and the editor's per-node
+//! passes enter it around that node's code, as the nested evaluator did.
 //!
 //! See `docs/custom-nodes-tabs-library.md` §3.
 
@@ -172,9 +172,6 @@ impl Graph {
             return false;
         }
         let (rights, label) = self.runtime_rights(id);
-        if rights != self.parent_rights() {
-            return false;
-        }
         let Some(runtime) = self.custom_runtimes.get_mut(&id) else {
             return false;
         };
@@ -309,6 +306,7 @@ impl Graph {
             if let Some(id) = self.expand.ids.remove(&key) {
                 self.expand.used.remove(&id);
                 self.expand.released.push(id);
+                crate::capability::set_node_context(id, None);
             }
         }
     }
@@ -566,6 +564,18 @@ impl Graph {
         }
         let hash = hasher.finish();
 
+        // Inner nodes of a custom node approved for less than this graph run
+        // in their custom node's own context.
+        let own_rights = self.parent_rights();
+        for (path, _, exec) in &moved {
+            let context = self
+                .runtime_at(path)
+                .and_then(|runtime| runtime.capabilities.context())
+                .filter(|context| context.effective() != own_rights)
+                .cloned();
+            crate::capability::set_node_context(*exec, context);
+        }
+
         // Move the nodes in.
         for (path, inner, exec) in &moved {
             if let Some(mut node) = self
@@ -751,6 +761,16 @@ impl Graph {
         names.sort();
         names.dedup();
         names
+    }
+}
+
+impl Graph {
+    /// Test hook: start this graph's node and execution ids at `base`, so a
+    /// test using the process-wide error registry shares no id with others.
+    #[cfg(test)]
+    pub(crate) fn use_unique_ids_for_test(&mut self, base: NodeId) {
+        self.next_id = self.next_id.max(base);
+        self.expand.next = EXEC_ID_BASE + base;
     }
 }
 

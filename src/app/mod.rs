@@ -1124,6 +1124,7 @@ impl PatchworkApp {
         for id in self.graph.take_released_runtime_nodes() {
             self.release_node_resources(id);
             crate::node_errors::remove_for(id);
+            crate::capability::set_node_context(id, None);
         }
     }
 
@@ -2086,6 +2087,8 @@ impl PatchworkApp {
         {
             let node_ids = self.graph.ensure_topo_order();
             for nid in node_ids {
+                // A node inside a custom node runs in its own context.
+                let _node_rights = crate::capability::enter_node(nid);
                 let is_dynamic = matches!(
                     self.graph.nodes.get(&nid).map(|n| &n.node_type),
                     Some(NodeType::Dynamic { .. })
@@ -2133,6 +2136,8 @@ impl PatchworkApp {
         let image_ids = self.graph.ensure_topo_order();
         {
             for id in image_ids {
+                // A node inside a custom node runs in its own context.
+                let _node_rights = crate::capability::enter_node(id);
                 let inputs: Vec<PortValue> = self.graph.collect_inputs(id, &values);
                 // Identity (producer NodeId, port) of each connected input. Lets GPU
                 // node implementations look up the upstream texture in `gpu_tex_cache`
@@ -3301,6 +3306,8 @@ impl PatchworkApp {
                                     continue;
                                 };
                                 let before = serde_json::to_value(&inner.node_type).ok();
+                                // Its widgets run in its custom node's context.
+                                let _node_rights = crate::capability::enter_node(exec);
                                 // Inner ports are not wired from the canvas.
                                 let mut inner_ports = HashMap::new();
                                 let mut inner_drag = None;
@@ -6130,6 +6137,7 @@ impl PatchworkApp {
         self.artnet.release_all();
         self.ob.release_all();
         self.http.release_all();
+        crate::capability::clear_node_contexts();
         if self.audio.is_running() {
             self.audio.stop_output();
         }

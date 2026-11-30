@@ -55,16 +55,16 @@ Before the runtime part of a frame (`run_graph_frame`) and again around audio sy
 - **Evaluation order.** The order is the topological order of the expanded graph. A chain that passes through a custom node is therefore ordered like the same chain inline, and a custom node in a feedback loop runs once per pass, like any other node.
 - **Topological order caching.** The order is rebuilt only when the expanded structure changes (a structure hash), not every frame.
 
-### Who is expanded
+### Who is expanded, and with which rights
 
-Expansion must never give a custom node more rights than it was approved for. An instance is expanded only when its runtime's own rights include the rights of the graph that contains it, at every nesting level. In that case running its nodes in the parent's capability context is exactly what the nested evaluation did. This covers:
-- the user's own `.pwnode` files, under the local-author policy;
-- the user's own Library packages, under the local-author policy;
-- packages that were granted everything the document may do.
+Every instance whose runtime loads and is allowed to run is expanded: custom nodes authored here, ones allowed by the user, and granted Library or Marketplace packages, at every nesting level. Expansion never gives a custom node more rights than it was approved for.
 
-A package whose grant is narrower than the document runs in the nested evaluator, as before, so its narrower capability context still applies at every check. Its scalar nodes work. Any inner node that needs an editor pass (image GPU, audio, devices, injection) is reported on the instance as an explicit error, never silently dropped:
+- **Narrower contexts.** An inner node of a custom node approved for less than the document keeps its custom node's own capability context: its own approval, intersected with its parent's. Each such inner node is registered with `capability::set_node_context`, under its execution id.
+- **Where that context is entered.** The graph's evaluation, the editor's GPU image loop, the Dynamic re-evaluation pass and the exposed-parameter widgets all enter it around that node's code (`capability::enter_node`). Managers acting for a node check against it (`capability::check_for`). Every check made by an inner node's code therefore sees exactly the rights the nested evaluator gave it.
+- **Revocation and release.** Revoking a decision or grant drops the runtime, which revokes its context at once. The released execution ids lose their registration, and ending a document's session clears every registration.
+- **Known limit.** Worker threads that a device manager starts on a node's behalf (for example an OSC listener) are created only after `check_for` passed in the node's context. They then hold the document's context and are stopped when their node is released, rather than when the grant shrinks.
 
-> "runs restricted: <node types> need full permissions for this document"
+Instances that cannot load (missing, refused or blocked) are not expanded. They report why on the instance, as before.
 
 ### Errors inside custom nodes
 

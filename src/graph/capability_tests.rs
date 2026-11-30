@@ -870,3 +870,71 @@ fn network_and_device_operations_stop_once_rights_are_revoked() {
     assert!(document.denied_count(Capability::Devices) >= 1);
     assert_eq!(document.allowed_count(Capability::Devices), 0);
 }
+
+// ── Expanded custom nodes (graph::expand) ────────────────────────────────
+
+/// Run one frame as the editor does (custom nodes expanded) in `document`.
+fn run_expanded(graph: &mut Graph, id: NodeId, document: &Context) -> (Option<String>, bool) {
+    let _entered = document.enter();
+    graph.expand_custom_nodes();
+    let expanded = graph.is_expanded_instance(id);
+    let mut values = graph.evaluate(0.0);
+    graph.apply_expanded_outputs(&mut values);
+    graph.collapse_custom_nodes();
+    let text = match values.get(&(id, 0)) {
+        Some(PortValue::Text(text)) => Some(text.clone()),
+        _ => None,
+    };
+    (text, expanded)
+}
+
+#[test]
+fn expanded_custom_nodes_keep_their_own_narrower_rights() {
+    let f = fx("cap_expanded");
+    let document = Context::new(CapSet::ALL, "authored project");
+    // Approved for the filesystem: it reads the file.
+    let allowed = f.reader("Allowed");
+    f.record(&allowed, ContentDecision::Allowed(CapSet::of(&[FS])));
+    let mut graph = f.graph();
+    let id = graph.add_node(loose(&allowed), [0.0, 0.0]);
+    let (text, expanded) = run_expanded(&mut graph, id, &document);
+    assert!(expanded, "runs expanded");
+    assert_eq!(text.as_deref(), Some(SECRET));
+
+    // Approved for something else only: expanded too, but its nodes still
+    // cannot use the filesystem although the document could.
+    let narrow = f.reader("Narrow");
+    f.record(
+        &narrow,
+        ContentDecision::Allowed(CapSet::of(&[Capability::Network])),
+    );
+    let mut graph = f.graph();
+    let id = graph.add_node(loose(&narrow), [0.0, 0.0]);
+    let (text, expanded) = run_expanded(&mut graph, id, &document);
+    assert!(expanded);
+    assert_eq!(text.as_deref(), Some(""), "never more than its approval");
+    // Its inner node runs in the custom node's own context.
+    let entered = document.enter();
+    graph.expand_custom_nodes();
+    let inner = *graph
+        .nodes
+        .keys()
+        .find(|&&n| n >= super::expand::EXEC_ID_BASE)
+        .unwrap();
+    let context = crate::capability::node_context(inner).expect("its own context");
+    assert!(!context.effective().contains(FS));
+    graph.collapse_custom_nodes();
+    drop(entered);
+
+    // Revoking the decision stops it at once (the runtime goes).
+    let digest = custom_node_digest(&std::fs::read_to_string(&allowed).unwrap()).unwrap();
+    f.store
+        .content_ledger()
+        .decide_file(ContentKind::CustomNode, &allowed, &digest, false)
+        .unwrap();
+    let mut graph2 = f.graph();
+    let id2 = graph2.add_node(loose(&allowed), [0.0, 0.0]);
+    let (text, expanded) = run_expanded(&mut graph2, id2, &document);
+    assert!(!expanded);
+    assert_eq!(text, None);
+}

@@ -331,6 +331,9 @@ pub fn check_all(capabilities: &[Capability]) -> Result<(), Denied> {
 /// [`check`] on behalf of `node` (a manager acting for a node): a denial
 /// is shown on that node.
 pub fn check_for(node: crate::graph::NodeId, capability: Capability) -> Result<(), Denied> {
+    // A node inside a custom node is checked against its custom node's own
+    // context.
+    let _node = enter_node(node);
     check(capability).inspect_err(|denied| {
         crate::node_errors::report_for(node, denied.to_string());
     })
@@ -571,3 +574,49 @@ impl DocumentScopes {
 
 #[cfg(test)]
 mod tests;
+
+// ── Contexts of nodes inside custom nodes ────────────────────────────────
+//
+// Custom nodes run expanded into the graph that contains them
+// (`graph::expand`). An inner node of a custom node approved for less than
+// the document runs in its custom node's own context: the graph and the
+// editor's per-node passes enter it around that node's code
+// ([`enter_node`]), and managers acting for a node check against it
+// ([`check_for`]).
+
+thread_local! {
+    static NODE_CONTEXTS: RefCell<std::collections::HashMap<crate::graph::NodeId, Context>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+/// Run `node` in `context` from now on (`None`: in the context of the code
+/// calling it, like any node).
+pub fn set_node_context(node: crate::graph::NodeId, context: Option<Context>) {
+    NODE_CONTEXTS.with(|map| {
+        let mut map = map.borrow_mut();
+        match context {
+            Some(context) => {
+                map.insert(node, context);
+            }
+            None => {
+                map.remove(&node);
+            }
+        }
+    });
+}
+
+/// Forget every node's own context (the document stopped running).
+pub fn clear_node_contexts() {
+    NODE_CONTEXTS.with(|map| map.borrow_mut().clear());
+}
+
+/// Enter `node`'s own context, if it has one, until the guard drops.
+pub fn enter_node(node: crate::graph::NodeId) -> Option<Entered> {
+    NODE_CONTEXTS.with(|map| map.borrow().get(&node).map(Context::enter))
+}
+
+/// The context `node` runs in, if it has its own.
+#[cfg(test)]
+pub fn node_context(node: crate::graph::NodeId) -> Option<Context> {
+    NODE_CONTEXTS.with(|map| map.borrow().get(&node).cloned())
+}
