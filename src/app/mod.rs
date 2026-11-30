@@ -326,6 +326,8 @@ pub struct PatchworkApp {
     group_selection: std::collections::HashSet<NodeId>,
     /// P2: .pwnode files created by grouping this session (Project Nodes).
     project_custom_nodes: Vec<std::path::PathBuf>,
+    /// Bottom of the menu and tab bars: clicks above it are not canvas clicks.
+    chrome_bottom: f32,
     /// P3: runtime session of the active document; a new one starts each
     /// time a document becomes active (see `end_document_session`).
     document_session: u64,
@@ -481,6 +483,7 @@ impl PatchworkApp {
             group_name: String::new(),
             group_selection: std::collections::HashSet::new(),
             project_custom_nodes: Vec::new(),
+            chrome_bottom: 0.0,
             document_session: 0,
             project_node_scan: Default::default(),
             library_cache: crate::library::LibraryCache::new(),
@@ -2965,7 +2968,11 @@ impl PatchworkApp {
             let offset_egui = offset / zoom;
             let inv = 1.0 / zoom;
             let (egui_x, egui_y) = if is_pinned {
-                (node.pos[0] / zoom, node.pos[1] / zoom)
+                // P3: pinned nodes never cover the menu and tab bars.
+                (
+                    node.pos[0] / zoom,
+                    (node.pos[1] / zoom).max(self.chrome_bottom + 2.0),
+                )
             } else {
                 (node.pos[0] + offset_egui.x, node.pos[1] + offset_egui.y)
             };
@@ -3566,11 +3573,16 @@ impl PatchworkApp {
                 }
 
                 // Right-click context menu — skip for custom_render nodes (they handle their own UI)
+                // ...and only when this node is what is under the pointer (not
+                // a window, menu or another node drawn over it).
                 let secondary_in_rect = !is_custom_render
                     && ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary))
                     && ctx
                         .pointer_latest_pos()
-                        .map(|p| r.response.rect.contains(p))
+                        .map(|p| {
+                            r.response.rect.contains(p)
+                                && ctx.layer_id_at(p) == Some(r.response.layer_id)
+                        })
                         .unwrap_or(false);
                 if !self.save_as_open
                     && !read_only_doc
@@ -4546,6 +4558,7 @@ impl eframe::App for PatchworkApp {
         // intercept close requests when there are unsaved changes.
         self.update_window_title(ctx);
         self.handle_close_request(ctx);
+        self.handle_tab_shortcuts(ctx);
         // ── OS-level menu bar (always visible) ──
         // Snapshot recent_projects to avoid borrowing `self` inside the
         // menu closure (which already mutates ctx.data).
@@ -4753,11 +4766,44 @@ impl eframe::App for PatchworkApp {
                         }
                         ui.close_menu();
                     }
+                    // P2: in a definition, expose the selected node's widgets
+                    // on every instance (also for nodes such as Slider that
+                    // draw their own body and have no context menu).
+                    if self.documents.active().kind == crate::document::DocumentKind::CustomNode {
+                        let single = (self.selected_nodes.len() == 1)
+                            .then(|| self.selected_nodes.iter().next().copied())
+                            .flatten()
+                            .filter(|id| {
+                                self.graph.nodes.get(id).is_some_and(|n| {
+                                    !matches!(
+                                        n.node_type,
+                                        NodeType::CustomInput { .. }
+                                            | NodeType::CustomOutput { .. }
+                                            | NodeType::CustomNodeInstance { .. }
+                                    )
+                                })
+                            });
+                        let exposed = single.is_some_and(|id| self.graph.is_exposed(id));
+                        let label = if exposed {
+                            "Hide Selected Parameter on Instances"
+                        } else {
+                            "Expose Selected as Parameter on Instances"
+                        };
+                        if ui
+                            .add_enabled(single.is_some(), egui::Button::new(label))
+                            .clicked()
+                        {
+                            if let Some(id) = single {
+                                self.toggle_exposed_parameter(id);
+                            }
+                            ui.close_menu();
+                        }
+                    }
                 });
             });
         });
         // P3: Document Tabs
-        egui::TopBottomPanel::top("document_tabs").show(ctx, |ui| {
+        let tabs_panel = egui::TopBottomPanel::top("document_tabs").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let active_id = self.documents.active().id;
                 let tabs = self.tab_labels();
@@ -4815,6 +4861,8 @@ impl eframe::App for PatchworkApp {
                 }
             });
         });
+        // P3: where the canvas starts (below the menu and tab bars).
+        self.chrome_bottom = tabs_panel.response.rect.bottom();
         // P4.1: banner + Duplicate for Editing for read-only package tabs.
         self.render_read_only_banner(ctx);
 
@@ -6147,6 +6195,45 @@ impl PatchworkApp {
         self.eq_curve_hashes.clear();
         self.prev_play_intent = false;
         self.document_session = self.document_session.wrapping_add(1);
+    }
+
+    /// P3: Ctrl+Tab / Ctrl+PageDown activate the next tab, Ctrl+Shift+Tab /
+    /// Ctrl+PageUp the previous one (not while a dialog holds the tabs).
+    fn handle_tab_shortcuts(&mut self, ctx: &egui::Context) {
+        let (next, previous) = ctx.input(|i| {
+            let cmd = i.modifiers.command;
+            let tab = i.key_pressed(egui::Key::Tab);
+            (
+                cmd && ((tab && !i.modifiers.shift) || i.key_pressed(egui::Key::PageDown)),
+                cmd && ((tab && i.modifiers.shift) || i.key_pressed(egui::Key::PageUp)),
+            )
+        });
+        if !(next || previous)
+            || self.documents.is_locked()
+            || self.pending_close_tab.is_some()
+            || self.save_as_open
+        {
+            return;
+        }
+        if let Some(target) = self.adjacent_tab(next) {
+            self.switch_document(target);
+        }
+    }
+
+    /// The tab after (or before) the active one, wrapping around.
+    pub(super) fn adjacent_tab(&self, forward: bool) -> Option<u64> {
+        let docs = &self.documents.documents;
+        if docs.len() < 2 {
+            return None;
+        }
+        let active = self.documents.active().id;
+        let index = docs.iter().position(|d| d.id == active)?;
+        let target = if forward {
+            (index + 1) % docs.len()
+        } else {
+            (index + docs.len() - 1) % docs.len()
+        };
+        Some(docs[target].id)
     }
 
     /// P3: each tab's label: its file name (or "Untitled"), "(used ×N)" for

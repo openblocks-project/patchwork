@@ -135,6 +135,10 @@ impl super::PatchworkApp {
         egui::Window::new("Share to Marketplace")
             .open(&mut open)
             .default_width(560.0)
+            // The summary after Check is long: scroll rather than run off
+            // smaller screens (its buttons are at the bottom).
+            .vscroll(true)
+            .max_height(ctx.screen_rect().height() - 80.0)
             .show(ctx, |ui| {
                 ui.label(format!(
                     "{} — {}@{} (published on this computer)",

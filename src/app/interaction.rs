@@ -267,7 +267,16 @@ impl super::PatchworkApp {
             && ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary))
         {
             if let Some(pos) = ctx.pointer_latest_pos() {
-                if !self.node_rects.values().any(|r| r.contains(pos)) && !self.show_context_menu {
+                // Only on the canvas itself: not a node, and not a window,
+                // menu or bar drawn over the canvas.
+                let on_canvas = ctx
+                    .layer_id_at(pos)
+                    .is_none_or(|layer| layer.order == egui::Order::Background)
+                    && pos.y > self.chrome_bottom;
+                if on_canvas
+                    && !self.node_rects.values().any(|r| r.contains(pos))
+                    && !self.show_context_menu
+                {
                     self.context_menu_node = None; // No node → canvas menu
                     self.show_context_menu = true;
                     self.context_menu_pos = pos;
@@ -280,9 +289,17 @@ impl super::PatchworkApp {
         let primary_down = ctx.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
         let primary_pressed = ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
         let primary_released = ctx.input(|i| i.pointer.any_released());
+        // Empty canvas: not a node, not the menu or tab bars, and not a menu
+        // or popup open over the canvas (using a menu keeps the selection).
         let on_empty = ctx
             .pointer_latest_pos()
-            .map(|p| !self.node_rects.values().any(|r| r.contains(p)))
+            .map(|p| {
+                !self.node_rects.values().any(|r| r.contains(p))
+                    && p.y > self.chrome_bottom
+                    && !ctx
+                        .layer_id_at(p)
+                        .is_some_and(|layer| layer.order >= egui::Order::Foreground)
+            })
             .unwrap_or(false);
         let not_dragging_wire = self.dragging_from.is_none();
         let not_panning = !self.panning;
@@ -388,13 +405,8 @@ impl super::PatchworkApp {
             self.node_menu_search.clear();
             self.wire_menu_context = None;
         }
-        if self.show_node_menu
-            && ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary))
-        {
-            self.show_node_menu = false;
-            self.node_menu_search.clear();
-            self.wire_menu_context = None;
-        }
+        // (A right-click outside the Add Node window closes it there; one
+        // inside it opens an entry's own menu, e.g. a Library package's.)
         if self.show_context_menu && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.show_context_menu = false;
         }
