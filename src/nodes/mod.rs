@@ -199,6 +199,24 @@ pub fn truncate_chars(s: &str, max_chars: usize) -> String {
 
 /// Draw a small inline port using the PortKind visual system.
 /// Uses `draw_shaped_port` from `app/mod.rs` for consistent rendering across all ports.
+/// The caption a node shows when it has no label of its own ("Slider #3").
+/// A node drawn as a custom node's exposed parameter shows its parameter's
+/// label instead (see `set_default_caption`), never its internal
+/// execution id. Display only: nothing saved changes.
+pub fn default_caption(ctx: &egui::Context, kind: &str, node_id: NodeId) -> String {
+    ctx.data(|d| d.get_temp::<String>(default_caption_id(node_id)))
+        .unwrap_or_else(|| format!("{kind} #{node_id}"))
+}
+
+/// Show `caption` for this node's default caption (for this frame on).
+pub fn set_default_caption(ctx: &egui::Context, node_id: NodeId, caption: &str) {
+    ctx.data_mut(|d| d.insert_temp(default_caption_id(node_id), caption.to_string()));
+}
+
+fn default_caption_id(node_id: NodeId) -> egui::Id {
+    egui::Id::new(("patchwork_default_caption", node_id))
+}
+
 pub fn inline_port_circle(
     ui: &mut egui::Ui,
     node_id: NodeId,

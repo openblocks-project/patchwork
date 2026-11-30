@@ -219,6 +219,16 @@ impl MidiManager {
         self.input_rx.clear();
     }
 
+    /// A simulated MIDI input for tests: messages sent on the returned
+    /// sender arrive for `node_id` exactly as from an open input port
+    /// (whose callback forwards each message on such a channel).
+    #[cfg(test)]
+    pub(crate) fn simulate_input(&mut self, node_id: NodeId) -> mpsc::Sender<Vec<u8>> {
+        let (tx, rx) = mpsc::channel();
+        self.input_rx.insert(node_id, rx);
+        tx
+    }
+
     /// Number of open connections (inputs and outputs).
     #[allow(dead_code)]
     pub fn open_count(&self) -> usize {

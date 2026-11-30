@@ -29,6 +29,23 @@ struct SerialConn {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
+#[cfg(test)]
+pub(crate) mod sim;
+
+/// Open a serial port (Serial and DMX nodes). In tests, a simulated device
+/// registered under `name` (see `sim`) is opened instead of a system port.
+pub(crate) fn open_port(
+    name: &str,
+    builder: serialport::SerialPortBuilder,
+) -> serialport::Result<Box<dyn serialport::SerialPort>> {
+    #[cfg(test)]
+    if let Some(port) = sim::open(name, std::time::Duration::from_millis(10)) {
+        return Ok(port);
+    }
+    let _ = name;
+    builder.open()
+}
+
 impl Drop for SerialConn {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -108,10 +125,10 @@ impl SerialManager {
     fn connect(&mut self, node_id: NodeId, port_name: &str, baud_rate: u32) {
         self.connections.remove(&node_id);
 
-        let Ok(port) = serialport::new(port_name, baud_rate)
-            .timeout(std::time::Duration::from_millis(10))
-            .open()
-        else {
+        let Ok(port) = open_port(
+            port_name,
+            serialport::new(port_name, baud_rate).timeout(std::time::Duration::from_millis(10)),
+        ) else {
             return;
         };
 

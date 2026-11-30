@@ -66,6 +66,12 @@ Every instance whose runtime loads and is allowed to run is expanded: custom nod
 
 Instances that cannot load (missing, refused or blocked) are not expanded. They report why on the instance, as before.
 
+### Audio nodes inside custom nodes
+
+An audio node applies its wired control inputs (Synth frequency, amplitude and gate; Speaker volume and pan; Sampler triggers; effect amounts) and writes its engine parameters in its node body, which runs while the node is drawn. Inner nodes are never drawn on the canvas.
+
+So, during the audio synchronization, the editor runs the same node body for every inner node that has an audio processor, with the expanded wiring and the frame's values, in a hidden, disabled area (`drive_inner_audio_bodies`). The audio engine therefore hears exactly what it would hear from the same nodes placed inline. No node type is special-cased, and nodes outside custom nodes are unaffected: they keep writing their parameters while drawn.
+
 ### Errors inside custom nodes
 
 Inner nodes report errors under their execution ids. After each frame, those errors are attached to the top-level instance as "Inside <definition>: <node>: <message>". They are not attached to an unrelated node that happens to share an inner id.
@@ -100,6 +106,7 @@ When an expanded runtime is dropped or reloaded (definition edited, trust change
   - nothing a background tab opened survives.
 
   The incoming document's nodes reconnect through the normal per-frame reconciliation. Because every claim ends with its session, a node in another tab with the same NodeId can never inherit a connection or its queued messages.
+- **Testing device ownership.** Tests drive Serial and DMX (Enttec USB Pro framing) through the managers' real open, reader-thread and close paths against simulated serial devices (`serial::sim`), and MIDI input through a simulated input queue. Ignored tests cover the machine's real OS MIDI output and audio output. Physical MIDI controllers, serial boards, DMX adapters and microphones still need a manual check.
 - **Camera ownership.** Cameras are now claimed by a process-unique owner token held by each Video In node object, not by NodeId. Two documents' Video In nodes with the same id therefore cannot both believe they own the camera.
 
 ## 7. Library and Marketplace (kept, extended)

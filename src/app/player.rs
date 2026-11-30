@@ -818,7 +818,7 @@ impl super::PatchworkApp {
     fn park_player_frame(&mut self, ctx: &egui::Context) {
         let graph = std::mem::replace(&mut self.graph, Graph::new());
         let _ = self.run_graph_frame(ctx);
-        self.sync_audio_engine();
+        self.sync_audio_engine(None);
         self.graph = graph;
     }
 
@@ -987,7 +987,7 @@ impl super::PatchworkApp {
         set_player_autostart(ctx, true);
         self.render_nodes_filtered(ctx, &values, false);
         // Same audio sync as the editor (after node drawing).
-        self.sync_audio_engine();
+        self.sync_audio_engine(Some((ctx, &values)));
         self.sync_console_messages();
         ctx.request_repaint();
     }
@@ -995,7 +995,7 @@ impl super::PatchworkApp {
     /// The audio engine sees no nodes: chains stop, nothing starts.
     fn stop_player_audio(&mut self) {
         let graph = std::mem::replace(&mut self.graph, Graph::new());
-        self.sync_audio_engine();
+        self.sync_audio_engine(None);
         self.graph = graph;
     }
 

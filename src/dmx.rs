@@ -261,14 +261,16 @@ fn open_output_thread(
     adapter: DmxAdapter,
     frame_rate_hz: u8,
 ) -> Result<ActiveOutput, String> {
-    let port = serialport::new(&port_name, 250_000)
-        .data_bits(serialport::DataBits::Eight)
-        .parity(serialport::Parity::None)
-        .stop_bits(serialport::StopBits::Two)
-        .flow_control(serialport::FlowControl::None)
-        .timeout(Duration::from_millis(50))
-        .open()
-        .map_err(|e| e.to_string())?;
+    let port = crate::serial::open_port(
+        &port_name,
+        serialport::new(&port_name, 250_000)
+            .data_bits(serialport::DataBits::Eight)
+            .parity(serialport::Parity::None)
+            .stop_bits(serialport::StopBits::Two)
+            .flow_control(serialport::FlowControl::None)
+            .timeout(Duration::from_millis(50)),
+    )
+    .map_err(|e| e.to_string())?;
 
     let universe = Arc::new(Mutex::new([0u8; 513]));
     let stop = Arc::new(AtomicBool::new(false));
@@ -311,14 +313,16 @@ fn open_output_thread(
 }
 
 fn open_input_thread(port_name: String) -> Result<ActiveInput, String> {
-    let port = serialport::new(&port_name, 250_000)
-        .data_bits(serialport::DataBits::Eight)
-        .parity(serialport::Parity::None)
-        .stop_bits(serialport::StopBits::Two)
-        .flow_control(serialport::FlowControl::None)
-        .timeout(Duration::from_millis(100))
-        .open()
-        .map_err(|e| e.to_string())?;
+    let port = crate::serial::open_port(
+        &port_name,
+        serialport::new(&port_name, 250_000)
+            .data_bits(serialport::DataBits::Eight)
+            .parity(serialport::Parity::None)
+            .stop_bits(serialport::StopBits::Two)
+            .flow_control(serialport::FlowControl::None)
+            .timeout(Duration::from_millis(100)),
+    )
+    .map_err(|e| e.to_string())?;
 
     let stop = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();

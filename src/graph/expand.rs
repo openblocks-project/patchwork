@@ -122,6 +122,12 @@ impl Graph {
             .is_some_and(|a| a.instances.contains(&id))
     }
 
+    /// Whether `id` is an inner custom-node node running in this graph
+    /// (under its execution id) while it is expanded.
+    pub fn is_inner_node(&self, id: NodeId) -> bool {
+        self.is_expanded() && self.expand.used.contains(&id) && self.nodes.contains_key(&id)
+    }
+
     /// Whether this graph is currently expanded.
     pub fn is_expanded(&self) -> bool {
         self.expand.active.is_some()

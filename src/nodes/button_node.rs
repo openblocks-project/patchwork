@@ -84,7 +84,7 @@ impl NodeBehavior for ButtonNode {
 
         // ── Big push-button ──────────────────────────────────────────────────
         let display_label = if self.label.is_empty() {
-            format!("Button #{}", node_id)
+            crate::nodes::default_caption(ui.ctx(), "Button", node_id)
         } else {
             self.label.clone()
         };
@@ -168,7 +168,11 @@ impl NodeBehavior for ButtonNode {
                                 }
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.label)
-                                        .hint_text(format!("Button #{}", node_id))
+                                        .hint_text(crate::nodes::default_caption(
+                                            ui.ctx(),
+                                            "Button",
+                                            node_id,
+                                        ))
                                         .desired_width(120.0),
                                 );
                                 if ui

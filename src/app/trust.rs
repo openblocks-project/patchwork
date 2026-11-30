@@ -150,6 +150,7 @@ impl super::PatchworkApp {
         let mut move_aside = false;
         let mut close = false;
         egui::Window::new("Package Trust Review")
+            .order(egui::Order::Foreground)
             .open(&mut open)
             .default_width(560.0)
             .default_height(420.0)

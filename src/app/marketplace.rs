@@ -402,6 +402,7 @@ impl super::PatchworkApp {
         let mut install_request: Option<(String, semver::Version)> = None;
         let window = &mut self.marketplace;
         egui::Window::new("Marketplace")
+            .order(egui::Order::Foreground)
             .open(&mut open)
             .default_size([640.0, 520.0])
             .resizable(true)

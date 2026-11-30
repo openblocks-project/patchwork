@@ -300,6 +300,7 @@ impl super::PatchworkApp {
         let mut clear_denials = false;
         let window = &mut self.permissions;
         egui::Window::new("Permissions")
+            .order(egui::Order::Foreground)
             .open(&mut open)
             .default_width(600.0)
             .default_height(480.0)

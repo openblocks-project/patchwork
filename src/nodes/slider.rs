@@ -137,7 +137,7 @@ pub fn render(
     // Label — show default "Slider #N" if empty
     ui.vertical_centered(|ui| {
         let display_label = if label.is_empty() {
-            format!("Slider #{}", node_id)
+            crate::nodes::default_caption(ui.ctx(), "Slider", node_id)
         } else {
             label.clone()
         };
@@ -217,7 +217,11 @@ pub fn render(
                             }
                             ui.add(
                                 egui::TextEdit::singleline(label)
-                                    .hint_text(format!("Slider #{}", node_id))
+                                    .hint_text(crate::nodes::default_caption(
+                                        ui.ctx(),
+                                        "Slider",
+                                        node_id,
+                                    ))
                                     .desired_width(90.0),
                             );
                             if ui

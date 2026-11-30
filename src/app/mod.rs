@@ -694,16 +694,117 @@ impl PatchworkApp {
     /// 2. Rebuild engine when it's freshly created
     /// 3. Sync all audio node parameters to the engine (lock-free atomic writes)
     /// 4. Auto-register new audio nodes that don't have processors yet
-    fn sync_audio_engine(&mut self) {
+    ///
+    /// `frame` is this frame's context and port values. With it, the audio
+    /// nodes inside custom nodes run their node code too (see
+    /// `drive_inner_audio_bodies`).
+    fn sync_audio_engine(
+        &mut self,
+        frame: Option<(&egui::Context, &HashMap<(NodeId, usize), PortValue>)>,
+    ) {
         // Audio chains through custom nodes are built from the expanded graph.
         self.graph.expand_custom_nodes();
         self.release_retired_runtime_nodes();
-        self.sync_audio_engine_expanded();
+        self.sync_audio_engine_expanded(frame);
         self.graph.collapse_custom_nodes();
         self.release_retired_runtime_nodes();
     }
 
-    fn sync_audio_engine_expanded(&mut self) {
+    /// Run the node code of the audio nodes inside custom nodes.
+    ///
+    /// An audio node applies its wired control inputs (frequency, gate,
+    /// volume, pan, ...) and writes its engine parameters in its node body,
+    /// which runs while the node is drawn. Nodes inside a custom node are
+    /// never drawn on the canvas, so this runs the same body for each of
+    /// them, with the expanded wiring and this frame's values, in a hidden,
+    /// disabled area: the audio engine then hears exactly what it would hear
+    /// from the same nodes placed inline. Only nodes the engine runs are
+    /// driven; nothing else of a node body runs twice.
+    fn drive_inner_audio_bodies(
+        &mut self,
+        ctx: &egui::Context,
+        values: &HashMap<(NodeId, usize), PortValue>,
+    ) {
+        let inner: Vec<NodeId> = self
+            .graph
+            .nodes
+            .keys()
+            .copied()
+            .filter(|&id| self.graph.is_inner_node(id) && self.audio.has_processor(id))
+            .collect();
+        if inner.is_empty() {
+            return;
+        }
+        let connections = self.graph.connections.clone();
+        let graph = &mut self.graph;
+        let audio = &mut self.audio;
+        let ob = &mut self.ob;
+        let monitor = &self.monitor;
+        let mcp_log = &self.mcp_log;
+        let wgpu_render_state = &self.wgpu_render_state;
+        let project_dir = self.project_path.as_deref().map(std::path::Path::new);
+        egui::Area::new(egui::Id::new("patchwork_inner_audio_bodies"))
+            .fixed_pos(egui::pos2(-1.0e7, -1.0e7))
+            .interactable(false)
+            .show(ctx, |ui| {
+                ui.disable();
+                ui.set_invisible();
+                for id in inner {
+                    let Some(node) = graph.nodes.get_mut(&id) else {
+                        continue;
+                    };
+                    let _node_rights = crate::capability::enter_node(id);
+                    ui.push_id(id, |ui| {
+                        nodes::render_content(
+                            ui,
+                            &mut node.node_type,
+                            id,
+                            values,
+                            &connections,
+                            &[],
+                            &[],
+                            false,
+                            false,
+                            &mut Vec::new(),
+                            &[],
+                            false,
+                            &mut Vec::new(),
+                            monitor,
+                            false,
+                            &mut Vec::new(),
+                            &mut Vec::new(),
+                            &mut HashMap::new(),
+                            &mut None,
+                            &mut Vec::new(),
+                            false,
+                            &HashMap::new(),
+                            wgpu_render_state,
+                            &mut Vec::new(),
+                            ob,
+                            audio,
+                            mcp_log,
+                            false,
+                            &mut Vec::new(),
+                            &mut Vec::new(),
+                            false,
+                            false,
+                            false,
+                            project_dir,
+                        );
+                    });
+                }
+            });
+    }
+
+    fn sync_audio_engine_expanded(
+        &mut self,
+        frame: Option<(&egui::Context, &HashMap<(NodeId, usize), PortValue>)>,
+    ) {
+        // Audio nodes inside custom nodes run their node code, as drawn
+        // nodes just did (whether or not output is on).
+        if let Some((ctx, values)) = frame {
+            self.drive_inner_audio_bodies(ctx, values);
+        }
         // ── Check for audio device error (disconnect, hardware failure) ──
         if self
             .audio
@@ -3316,6 +3417,9 @@ impl PatchworkApp {
                                 let before = serde_json::to_value(&inner.node_type).ok();
                                 // Its widgets run in its custom node's context.
                                 let _node_rights = crate::capability::enter_node(exec);
+                                // Captioned by its parameter's label, not
+                                // its internal id.
+                                nodes::set_default_caption(ui.ctx(), exec, &parameter.label);
                                 // Inner ports are not wired from the canvas.
                                 let mut inner_ports = HashMap::new();
                                 let mut inner_drag = None;
@@ -4923,6 +5027,7 @@ impl eframe::App for PatchworkApp {
                 self.hardware_scan_requested = false;
             }
             egui::Window::new("Hardware Devices")
+                .order(egui::Order::Foreground)
                 .open(&mut hardware_open)
                 .default_width(440.0)
                 .resizable(true)
@@ -5046,6 +5151,7 @@ impl eframe::App for PatchworkApp {
 
                     if self.hardware_flash_confirmation_open {
                         egui::Window::new("Confirm Firmware Flash")
+                            .order(egui::Order::Foreground)
                             .collapsible(false)
                             .resizable(false)
                             .show(ctx, |ui| {
@@ -5633,6 +5739,7 @@ match validation_result {
                 .unwrap_or_else(|| "Untitled".to_string());
 
             egui::Window::new("Unsaved Changes")
+                .order(egui::Order::Foreground)
                 .collapsible(false)
                 .resizable(false)
                 .frame(
@@ -5863,11 +5970,11 @@ match validation_result {
         // Build audio chains AFTER node rendering — nodes populate s.sources
         // Sync audio engine state with the graph (start/stop, rebuild, param sync)
         if self.graph.content.runnable() {
-            self.sync_audio_engine();
+            self.sync_audio_engine(Some((ctx, &values)));
         } else {
             // The audio engine sees no nodes: chains stop, nothing starts.
             let graph = std::mem::replace(&mut self.graph, Graph::new());
-            self.sync_audio_engine();
+            self.sync_audio_engine(None);
             self.graph = graph;
         }
         self.sync_console_messages();

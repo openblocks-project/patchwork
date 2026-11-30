@@ -133,6 +133,7 @@ impl super::PatchworkApp {
         let mut open_folder: Option<PathBuf> = None;
         let manifest = window.version.manifest.clone();
         egui::Window::new("Share to Marketplace")
+            .order(egui::Order::Foreground)
             .open(&mut open)
             .default_width(560.0)
             // The summary after Check is long: scroll rather than run off
