@@ -1112,3 +1112,44 @@ fn a_project_loaded_through_mcp_names_its_tab() {
     ));
     assert_eq!(app.tab_labels()[0].1, "Stage Show");
 }
+
+// The "not running / Review" banner is a top panel below the tab bar:
+// pinned nodes (kept below `chrome_bottom`) and canvas clicks stay below it.
+#[test]
+fn pinned_nodes_stay_below_the_review_banner() {
+    let _home = crate::home::TestHome::new("review_banner");
+    let mut app = PatchworkApp::new_for_test();
+    // A document whose origin is not verified shows the banner.
+    app.graph.content = crate::library::trust::content::ContentState::Unverified {
+        kind: crate::library::trust::content::ContentKind::Project,
+        digest: None,
+        note: None,
+    };
+    let ctx = egui::Context::default();
+    let mut banner = None;
+    let mut tabs_bottom = 0.0;
+    for _ in 0..2 {
+        let _ = ctx.run(Default::default(), |ctx| {
+            let tabs = egui::TopBottomPanel::top("document_tabs").show(ctx, |ui| {
+                ui.label("tabs");
+            });
+            tabs_bottom = tabs.response.rect.bottom();
+            app.chrome_bottom = tabs_bottom;
+            app.render_permissions(ctx);
+            app.update_canvas_top(ctx);
+            banner = egui::containers::panel::PanelState::load(
+                ctx,
+                egui::Id::new("package_permission_banner"),
+            )
+            .map(|state| state.rect);
+        });
+    }
+    let banner = banner.expect("the Review banner is shown");
+    assert!(banner.top() >= tabs_bottom - 1.0, "below the tabs");
+    assert!(
+        app.chrome_bottom >= banner.bottom(),
+        "canvas top {} must not be above the banner bottom {}",
+        app.chrome_bottom,
+        banner.bottom()
+    );
+}

@@ -1222,6 +1222,13 @@ impl PatchworkApp {
         values
     }
 
+    /// Where the canvas starts: below every top panel placed this frame
+    /// (menu and tab bars, and the read-only and permission banners), so
+    /// pinned nodes and canvas clicks never cover those notices.
+    pub(super) fn update_canvas_top(&mut self, ctx: &egui::Context) {
+        self.chrome_bottom = self.chrome_bottom.max(ctx.available_rect().top());
+    }
+
     /// Release the device claims of inner custom-node nodes that went away
     /// (their runtime was reloaded, removed or no longer runs expanded).
     fn release_retired_runtime_nodes(&mut self) {
@@ -5966,6 +5973,9 @@ match validation_result {
                 d.insert_temp(egui::Id::new("canvas_bg_wgsl"), bg_wgsl_node);
             });
         }
+        // Every top bar is placed now (menu, tabs, read-only and permission
+        // banners): pinned nodes stay below all of them.
+        self.update_canvas_top(ctx);
         self.canvas(ctx);
         self.render_connections(ctx, &values);
         // Reset per frame; node rendering sets it when a node is double-clicked.
