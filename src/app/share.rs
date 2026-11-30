@@ -128,6 +128,7 @@ impl super::PatchworkApp {
         let mut open = true;
         let mut run_check = false;
         let mut export = false;
+        let mut open_pull_request = false;
         let mut open_guide = false;
         let mut open_folder: Option<PathBuf> = None;
         let manifest = window.version.manifest.clone();
@@ -254,6 +255,17 @@ impl super::PatchworkApp {
                         if ui.button("Open the folder").clicked() {
                             open_folder = Some(path.clone());
                         }
+                        if ui
+                            .button("Open the pre-filled pull request on GitHub")
+                            .on_hover_text(
+                                "After pushing the repository/ files to the catalogue branch \
+                                 of your fork. Maintainers review it before anything is \
+                                 published.",
+                            )
+                            .clicked()
+                        {
+                            open_pull_request = true;
+                        }
                         ui.label(
                             "Next: fork the repository including its catalogue branch, \
                              copy the folder's repository/ contents into that branch of \
@@ -298,6 +310,16 @@ impl super::PatchworkApp {
                     }
                 }
                 window.exported = Some(result);
+            }
+        }
+        if open_pull_request {
+            if let Some(Ok(prepared)) = &window.checked {
+                match configured_catalogue() {
+                    Ok((location, _)) => crate::external_process::open_externally(
+                        crate::library::marketplace::submit::pull_request_url(prepared, &location),
+                    ),
+                    Err(why) => window.exported = Some(Err(why)),
+                }
             }
         }
         if open_guide {

@@ -474,3 +474,31 @@ fn a_submission_that_differs_from_its_listing_is_refused() {
     newer.min_patchwork = semver::Version::new(999, 0, 0);
     assert!(f.prepare(&local, &newer, None).is_err());
 }
+
+// P4: Share ends at GitHub's pull-request page, pre-filled; opening it
+// publishes nothing (the publisher pushes to their fork and review decides).
+#[test]
+fn the_pull_request_link_is_pre_filled_for_the_publishers_fork() {
+    let f = fx("submit_pull_request");
+    let local = f.leaf("Gain", 0.25);
+    let prepared = f.prepare(&local, &share("acme", "gain"), None).unwrap();
+    let single = CatalogueLocation::new("openblocks-project", "patchwork", "catalogue").unwrap();
+    let url = super::pull_request_url(&prepared, &single);
+    assert!(url.starts_with(
+        "https://github.com/openblocks-project/patchwork/compare/catalogue...acme:catalogue?expand=1&title="
+    ));
+    assert!(url.contains("title=Add%20acme.gain%201.0.0&body="));
+    let body = url.split("&body=").nth(1).unwrap();
+    assert!(
+        body.contains(&prepared.sha256),
+        "reviewers see the artifact hash"
+    );
+    assert!(body.contains("packages%2Facme%2Fgain%2F"));
+    assert!(
+        !url.contains(' ') && !url.contains('\n') && !url.contains('#'),
+        "one well-formed URL"
+    );
+    // The submission's instructions carry the same link.
+    let steps = super::readme(&prepared, &single);
+    assert!(steps.contains(&url));
+}

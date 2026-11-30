@@ -233,8 +233,9 @@ impl MarketplaceWindow {
 
     fn save_source(&mut self, ctx: &egui::Context) {
         let edit = self.edit.clone();
+        // Clearing the source returns to the Patchwork catalogue.
         let location = if edit.owner.trim().is_empty() && edit.repo.trim().is_empty() {
-            None
+            Some(CatalogueLocation::default_catalogue())
         } else {
             match CatalogueLocation::new(&edit.owner, &edit.repo, &edit.branch) {
                 Ok(location) => Some(location),
@@ -246,6 +247,8 @@ impl MarketplaceWindow {
         };
         let mut settings = Settings::load();
         settings.marketplace = match &location {
+            // The default is stored as "nothing configured".
+            Some(l) if l.is_default() => MarketplaceSettings::default(),
             Some(l) => MarketplaceSettings {
                 owner: l.source().owner().to_string(),
                 repo: l.source().repo().to_string(),
@@ -406,6 +409,10 @@ impl super::PatchworkApp {
                 // Source.
                 ui.horizontal(|ui| {
                     match &window.location {
+                        Some(location) if location.is_default() => ui.label(format!(
+                            "Catalogue: {} (the Patchwork catalogue)",
+                            location.label()
+                        )),
                         Some(location) => ui.label(format!("Catalogue: {}", location.label())),
                         None => ui.label("No catalogue source configured."),
                     };
@@ -474,10 +481,10 @@ impl super::PatchworkApp {
                 let can_install = window.installing.is_none();
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for package in found.iter().take(MAX_SHOWN) {
-                        let mark = if installed.has_any(&package.id) {
-                            " ✓"
-                        } else {
-                            ""
+                        let mark = match browse::update_available(package, &installed, &app) {
+                            Some(newer) => format!(" ✓ ⬆ v{newer} available"),
+                            None if installed.has_any(&package.id) => " ✓".to_string(),
+                            None => String::new(),
                         };
                         egui::CollapsingHeader::new(format!(
                             "{} — {}{mark}",

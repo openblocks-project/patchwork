@@ -62,6 +62,24 @@ impl InstalledIndex {
     }
 }
 
+/// The newest version of `package` this Patchwork can install, when the
+/// Library has only older ones ("Update available"). Withdrawn and
+/// incompatible versions are never offered.
+pub fn update_available(
+    package: &super::CataloguePackage,
+    installed: &InstalledIndex,
+    app: &semver::Version,
+) -> Option<semver::Version> {
+    let newest_installed = installed.0.get(&package.id)?.keys().max()?;
+    let newest = package
+        .versions
+        .values()
+        .filter(|v| v.is_installable(app))
+        .map(|v| &v.version)
+        .max()?;
+    (newest > newest_installed).then(|| newest.clone())
+}
+
 pub fn install_label(state: Option<&InstallState>) -> (String, Tone) {
     match state {
         None => ("Not installed".to_string(), Tone::Normal),
@@ -395,6 +413,36 @@ mod tests {
         assert_eq!(
             ids(&search(&catalogue, &installed_only, &app(), &index)),
             vec!["acme-audio.gain"]
+        );
+    }
+
+    #[test]
+    fn an_update_is_offered_only_for_a_newer_installable_version() {
+        let catalogue = example();
+        let gain = &catalogue.packages["acme-audio.gain"];
+        let none = InstalledIndex::default();
+        assert_eq!(update_available(gain, &none, &app()), None, "not installed");
+        let old = InstalledIndex::from_packages(&[installed(
+            "acme-audio.gain",
+            "1.1.0",
+            MARKETPLACE_SOURCE,
+            Ok(()),
+        )]);
+        assert_eq!(
+            update_available(gain, &old, &app()),
+            Some(semver::Version::new(1, 2, 0)),
+            "1.2.0; 2.0.0 needs a newer Patchwork"
+        );
+        let current = InstalledIndex::from_packages(&[installed(
+            "acme-audio.gain",
+            "1.2.0",
+            MARKETPLACE_SOURCE,
+            Ok(()),
+        )]);
+        assert_eq!(update_available(gain, &current, &app()), None);
+        assert_eq!(
+            update_available(gain, &current, &semver::Version::new(0, 1, 0)),
+            Some(semver::Version::new(2, 0, 0))
         );
     }
 

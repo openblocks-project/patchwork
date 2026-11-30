@@ -1,8 +1,9 @@
 //! P4.3.1A: the configured catalogue location.
 //!
-//! There is no built-in production source: the user (or a build that ships
-//! one) configures `owner/repo@branch` explicitly in Settings. The
-//! catalogue is always read from
+//! The Patchwork project's catalogue (`openblocks-project/patchwork@catalogue`)
+//! is used unless the user configures another `owner/repo@branch` in
+//! Settings (clearing it returns to the default). The catalogue is always
+//! read from
 //! `https://raw.githubusercontent.com/<owner>/<repo>/<branch>/index.json`,
 //! and every artifact URL inside it must point into that same repository
 //! (P4.3.0 rules).
@@ -12,6 +13,12 @@ use crate::settings::MarketplaceSettings;
 
 pub const INDEX_FILE: &str = "index.json";
 pub const DEFAULT_BRANCH: &str = "main";
+
+/// The Patchwork project's own catalogue: the `catalogue` branch of the
+/// Patchwork repository (see docs/marketplace/catalogue-repository.md).
+pub const DEFAULT_OWNER: &str = "openblocks-project";
+pub const DEFAULT_REPO: &str = "patchwork";
+pub const DEFAULT_CATALOGUE_BRANCH: &str = "catalogue";
 
 /// A validated catalogue location.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,12 +68,24 @@ impl CatalogueLocation {
         Ok(location)
     }
 
-    /// `Ok(None)` when no source is configured.
+    /// The configured source, or the Patchwork project's catalogue when
+    /// none is configured. (`Option` for callers that may have none.)
     pub fn from_settings(settings: &MarketplaceSettings) -> Result<Option<Self>, String> {
         if settings.owner.trim().is_empty() && settings.repo.trim().is_empty() {
-            return Ok(None);
+            return Ok(Some(Self::default_catalogue()));
         }
         Self::new(&settings.owner, &settings.repo, &settings.branch).map(Some)
+    }
+
+    /// `openblocks-project/patchwork@catalogue`.
+    pub fn default_catalogue() -> Self {
+        Self::new(DEFAULT_OWNER, DEFAULT_REPO, DEFAULT_CATALOGUE_BRANCH)
+            .expect("the default catalogue location is valid")
+    }
+
+    /// Whether this is the default catalogue.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default_catalogue()
     }
 
     pub fn source(&self) -> &CatalogueSource {
@@ -133,9 +152,17 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_configured_by_default() {
+    fn the_project_catalogue_is_used_unless_another_is_configured() {
         let settings = MarketplaceSettings::default();
-        assert_eq!(CatalogueLocation::from_settings(&settings), Ok(None));
+        let default = CatalogueLocation::from_settings(&settings)
+            .unwrap()
+            .unwrap();
+        assert!(default.is_default());
+        assert_eq!(default.label(), "openblocks-project/patchwork@catalogue");
+        assert_eq!(
+            default.index_url(),
+            "https://raw.githubusercontent.com/openblocks-project/patchwork/catalogue/index.json"
+        );
         let settings = MarketplaceSettings {
             owner: "acme".into(),
             repo: "nodes".into(),

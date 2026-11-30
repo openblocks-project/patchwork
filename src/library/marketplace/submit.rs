@@ -620,6 +620,74 @@ pub fn contribution_url(location: &CatalogueLocation) -> String {
     )
 }
 
+/// GitHub's page for opening the submission's pull request, pre-filled:
+/// from the `<branch>` branch of the publisher's fork (the namespace is the
+/// publisher's GitHub login) into `<branch>` of the catalogue repository,
+/// with a title and a description listing what reviewers check. Opening it
+/// publishes nothing: the publisher still pushes the files to their fork and
+/// submits the pull request, and repository review decides.
+pub fn pull_request_url(prepared: &Prepared, location: &CatalogueLocation) -> String {
+    let (owner, repo, branch) = (
+        location.source().owner(),
+        location.source().repo(),
+        location.branch(),
+    );
+    let title = format!("Add {} {}", prepared.public_id, prepared.version);
+    let capabilities = if prepared.capabilities.is_empty() {
+        "none".to_string()
+    } else {
+        prepared
+            .capabilities
+            .iter()
+            .map(|c| c.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let body = format!(
+        "Submission of `{id}` version `{version}`, prepared by Patchwork {app} \
+         (nothing in it was run).\n\n\
+         | | |\n|---|---|\n\
+         | Package | `{id}` `{version}` |\n\
+         | Entry | `{entry}` |\n\
+         | Capabilities | {capabilities} |\n\
+         | Artifact SHA-256 | `{sha}` |\n\
+         | Artifact size | {size} bytes, {files} files |\n\n\
+         - [ ] Only files under `packages/{ns}/{name}/` (and `publishers/{ns}.json` \
+         for a new namespace) are added; nothing existing is changed.\n\
+         - [ ] Automated validation passes and builds exactly the SHA-256 above.\n\
+         - [ ] The declared capabilities match what the node does.\n",
+        id = prepared.public_id,
+        version = prepared.version,
+        app = super::current_app_version(),
+        entry = prepared.entry,
+        sha = prepared.sha256,
+        size = prepared.size,
+        files = prepared.file_count,
+        ns = prepared.namespace,
+        name = prepared.name,
+    );
+    format!(
+        "https://github.com/{owner}/{repo}/compare/{branch}...{login}:{branch}?expand=1&title={title}&body={body}",
+        login = prepared.namespace,
+        title = percent_encode(&title),
+        body = percent_encode(&body),
+    )
+}
+
+/// Percent-encode everything but RFC 3986 unreserved characters.
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() * 3);
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
 fn readme(prepared: &Prepared, location: &CatalogueLocation) -> String {
     let owner = location.source().owner();
     let repo = location.source().repo();
@@ -680,7 +748,8 @@ fn readme(prepared: &Prepared, location: &CatalogueLocation) -> String {
             CONTRIBUTING.md. The namespace must be your GitHub login in lowercase.\n\
          4. Commit to `{branch}` in your fork, push, and open a pull request against\n\
             the `{branch}` branch of `{owner}/{repo}` (base: `{branch}`), from the\n\
-            GitHub account that owns `{ns}`.\n\
+            GitHub account that owns `{ns}`. This link opens it pre-filled:\n\
+            <{pull_request}>\n\
          5. Automated validation runs the same checks Patchwork ran. It only reads\n\
             the files; it never runs them. Fix anything it reports and push again.\n\
          6. A maintainer (and the namespace owner) reviews the pull request. Once\n\
@@ -695,6 +764,7 @@ fn readme(prepared: &Prepared, location: &CatalogueLocation) -> String {
         files = prepared.file_count,
         ext = ARTIFACT_EXTENSION,
         branch = location.branch(),
+        pull_request = pull_request_url(prepared, location),
     )
 }
 
