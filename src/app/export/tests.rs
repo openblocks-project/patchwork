@@ -1275,6 +1275,118 @@ fn exports_run_in_the_background_one_at_a_time() {
     assert!(again.wait().succeeded());
 }
 
+/// Resets the export thread's test hooks, also when a test fails.
+struct HookReset;
+
+impl Drop for HookReset {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        super::job_test_hooks::PANIC.store(false, SeqCst);
+        super::job_test_hooks::LINGER_MS.store(0, SeqCst);
+    }
+}
+
+// CI regression: `wait` returned the report while the finished job still
+// held the slot, so starting the next export at once was refused ("Another
+// export is already running."). The job thread now releases the slot before
+// it delivers the report. A slow runner is simulated by keeping the thread
+// alive after it reported: the next export must start regardless.
+#[test]
+fn a_new_export_starts_as_soon_as_the_previous_one_reports() {
+    let _lock = job_lock();
+    let _reset = HookReset;
+    let fx = Fx::new("x_next");
+    fx.save(&base_graph().0);
+    super::job_test_hooks::LINGER_MS.store(400, std::sync::atomic::Ordering::SeqCst);
+    for name in ["First", "Second", "Third"] {
+        let job =
+            ExportJob::start(fx.request(name), fx.env()).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(job.wait().succeeded(), "{name}");
+    }
+}
+
+// While an export runs, another is refused; once the slot is free, a new
+// one is accepted.
+#[test]
+fn a_second_export_is_refused_while_one_is_active() {
+    let _lock = job_lock();
+    let fx = Fx::new("x_refuse");
+    fx.save(&base_graph().0);
+    let running = ExportSlot::claim().expect("no export is running");
+    match ExportJob::start(fx.request("Refused"), fx.env()) {
+        Err(e) => assert_eq!(e, "Another export is already running."),
+        Ok(_) => panic!("a second export started while one was running"),
+    }
+    assert!(ExportSlot::claim().is_none(), "still exactly one slot");
+    drop(running);
+    let job = ExportJob::start(fx.request("Accepted"), fx.env()).unwrap();
+    assert!(job.wait().succeeded());
+    assert!(
+        !fx.out.join("Refused").exists(),
+        "the refused export wrote nothing"
+    );
+}
+
+// A failed export releases the slot.
+#[test]
+fn a_failed_export_releases_the_slot() {
+    let _lock = job_lock();
+    let fx = Fx::new("x_failed");
+    // No project saved: the export fails.
+    let report = ExportJob::start(fx.request("Failed"), fx.env())
+        .unwrap()
+        .wait();
+    assert!(!report.succeeded(), "{report:#?}");
+    assert!(
+        ExportSlot::claim().is_some(),
+        "the slot is free after a failure"
+    );
+}
+
+// An export that panics is reported as a failure and releases the slot.
+#[test]
+fn a_panicking_export_releases_the_slot() {
+    let _lock = job_lock();
+    let _reset = HookReset;
+    let fx = Fx::new("x_panic");
+    fx.save(&base_graph().0);
+    super::job_test_hooks::PANIC.store(true, std::sync::atomic::Ordering::SeqCst);
+    let report = ExportJob::start(fx.request("Panics"), fx.env())
+        .unwrap()
+        .wait();
+    assert!(!report.succeeded());
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|e| e.contains("stopped unexpectedly")),
+        "{:?}",
+        report.errors
+    );
+    assert!(
+        ExportSlot::claim().is_some(),
+        "the slot is free after a panic"
+    );
+}
+
+// Exports that are not background jobs (each with its own request and
+// folders) do not share the slot and can run at the same time.
+#[test]
+fn independent_exports_can_run_in_parallel() {
+    let handles: Vec<_> = (0..3)
+        .map(|i| {
+            std::thread::spawn(move || {
+                let fx = Fx::new(&format!("x_parallel_{i}"));
+                fx.save(&base_graph().0);
+                export_portable(&fx.request(&format!("Parallel {i}")), &fx.env()).succeeded()
+            })
+        })
+        .collect();
+    for handle in handles {
+        assert!(handle.join().unwrap());
+    }
+}
+
 #[test]
 fn a_cancelled_export_leaves_nothing() {
     let _lock = job_lock();

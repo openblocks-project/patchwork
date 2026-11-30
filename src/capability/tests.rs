@@ -201,6 +201,11 @@ const PLAIN_THREADS: &[(&str, usize, &str)] = &[
         "P6 Stage 2.3: the editor's own export job (file copies; runs no graph content)",
     ),
     (
+        "app/export/tests.rs",
+        1,
+        "test: independent exports in parallel (file copies; runs no graph content)",
+    ),
+    (
         "app/marketplace.rs",
         2,
         "editor's own Marketplace jobs (not graph content)",

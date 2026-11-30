@@ -452,6 +452,19 @@ impl Drop for ExportSlot {
     }
 }
 
+/// Test-only controls for the export thread (tests that set them hold the
+/// export tests' job lock).
+#[cfg(test)]
+pub(crate) mod job_test_hooks {
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    /// Panic inside the export: the job must still release its slot.
+    pub static PANIC: AtomicBool = AtomicBool::new(false);
+    /// Keep the job thread alive this long after it delivered its report
+    /// (a slow runner), so a slot released only when the thread ends would
+    /// still be taken when the caller starts the next export.
+    pub static LINGER_MS: AtomicU64 = AtomicU64::new(0);
+}
+
 /// An export running on its own thread (file copies never block the UI).
 pub struct ExportJob {
     control: std::sync::Arc<ExportControl>,
@@ -470,8 +483,14 @@ impl ExportJob {
         std::thread::Builder::new()
             .name("patchwork-export".to_string())
             .spawn(move || {
-                let _slot = slot;
+                // Held until the export (and its installer) are done; also
+                // released if anything below unwinds.
+                let slot = slot;
                 let mut report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    #[cfg(test)]
+                    if job_test_hooks::PANIC.load(std::sync::atomic::Ordering::SeqCst) {
+                        panic!("test: an export that panics");
+                    }
                     export_portable_with(&request, &env, &shared)
                 }))
                 .unwrap_or_else(|_| ExportReport {
@@ -500,7 +519,15 @@ impl ExportJob {
                         }),
                     );
                 }
+                // Release the slot *before* delivering the report: whoever
+                // receives it (the dialog, `wait`) may start the next export
+                // at once, and must find the slot free.
+                drop(slot);
                 let _ = send.send(report);
+                #[cfg(test)]
+                std::thread::sleep(std::time::Duration::from_millis(
+                    job_test_hooks::LINGER_MS.load(std::sync::atomic::Ordering::SeqCst),
+                ));
             })
             .map_err(|e| format!("The export cannot start: {e}"))?;
         Ok(Self {
