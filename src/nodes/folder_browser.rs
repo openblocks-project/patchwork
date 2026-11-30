@@ -30,7 +30,7 @@ pub fn render(
                 .desired_width(ui.available_width() - 30.0),
         );
         if ui.small_button("📂").on_hover_text("Browse...").clicked() {
-            if let Some(path) = rfd::FileDialog::new().pick_folder() {
+            if let Some(path) = crate::home::file_dialog().pick_folder() {
                 *dir_path = path.to_string_lossy().to_string();
             }
         }

@@ -181,7 +181,7 @@ impl super::PatchworkApp {
                             None => ui.weak("none (optional)"),
                         };
                         if ui.small_button("Choose…").clicked() {
-                            if let Some(path) = rfd::FileDialog::new()
+                            if let Some(path) = crate::home::file_dialog()
                                 .add_filter("Image", &["png", "jpg", "jpeg", "webp"])
                                 .pick_file()
                             {
@@ -298,7 +298,7 @@ impl super::PatchworkApp {
         }
         if export {
             if let (Some(Ok(prepared)), Some(dir)) =
-                (&window.checked, rfd::FileDialog::new().pick_folder())
+                (&window.checked, crate::home::file_dialog().pick_folder())
             {
                 let result = configured_catalogue().and_then(|(location, _)| {
                     write_submission(prepared, &location, &dir, &AtomicBool::new(false))

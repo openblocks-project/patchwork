@@ -437,7 +437,7 @@ impl NodeBehavior for PrinterNode {
                 .on_hover_text("Browse for document")
                 .clicked()
             {
-                if let Some(fp) = rfd::FileDialog::new()
+                if let Some(fp) = crate::home::file_dialog()
                     .add_filter("PDF", &["pdf"])
                     .add_filter("Images", &["png", "jpg", "jpeg", "bmp"])
                     .add_filter("Text", &["txt"])

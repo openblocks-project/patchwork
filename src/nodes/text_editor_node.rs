@@ -76,7 +76,7 @@ impl NodeBehavior for TextEditorNode {
             }
             if !has_input {
                 if ui.button("Open...").clicked() {
-                    if let Some(fp) = rfd::FileDialog::new()
+                    if let Some(fp) = crate::home::file_dialog()
                         .add_filter("All files", &["*"])
                         .add_filter(
                             "Text",
@@ -95,7 +95,7 @@ impl NodeBehavior for TextEditorNode {
                 }
             }
             if ui.button("Save as...").clicked() {
-                if let Some(fp) = rfd::FileDialog::new().save_file() {
+                if let Some(fp) = crate::home::file_dialog().save_file() {
                     if crate::capability::check(crate::capability::Capability::Filesystem).is_ok() {
                         let _ = std::fs::write(&fp, self.content.as_str());
                     }

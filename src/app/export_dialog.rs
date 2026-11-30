@@ -506,7 +506,7 @@ impl ExportDialog {
                         .unwrap_or_else(|| "(not chosen)".to_string());
                     ui.label(shown);
                     if ui.button("Choose…").clicked() {
-                        let mut dialog = rfd::FileDialog::new().set_title("Export location");
+                        let mut dialog = crate::home::file_dialog().set_title("Export location");
                         if let Some(start) =
                             self.form.parent.as_deref().or(self.form.source.parent())
                         {
@@ -557,7 +557,7 @@ impl ExportDialog {
                                 .unwrap_or_else(|| "(not chosen)".to_string()),
                         );
                         if ui.button("Choose…").clicked() {
-                            if let Some(file) = rfd::FileDialog::new()
+                            if let Some(file) = crate::home::file_dialog()
                                 .set_title("A redistributable ffmpeg.exe")
                                 .add_filter("ffmpeg", &["exe"])
                                 .pick_file()
@@ -571,7 +571,7 @@ impl ExportDialog {
                     ui.horizontal(|ui| {
                         ui.label(format!("{} file(s)", self.form.ffmpeg_licences.len()));
                         if ui.button("Choose…").clicked() {
-                            if let Some(files) = rfd::FileDialog::new()
+                            if let Some(files) = crate::home::file_dialog()
                                 .set_title("The licence notices of that ffmpeg build")
                                 .pick_files()
                             {

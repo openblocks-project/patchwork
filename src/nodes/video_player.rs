@@ -1192,7 +1192,7 @@ pub fn render_video(
     // Open button
     ui.horizontal(|ui| {
         if ui.button("Open...").clicked() {
-            if let Some(p) = rfd::FileDialog::new()
+            if let Some(p) = crate::home::file_dialog()
                 .add_filter("Video", &["mp4", "mov", "avi", "webm", "mkv", "gif"])
                 .pick_file()
             {

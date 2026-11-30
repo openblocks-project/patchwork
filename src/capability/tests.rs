@@ -231,6 +231,11 @@ const PLAIN_THREADS: &[(&str, usize, &str)] = &[
         2,
         "HID enumeration and readers; delivery is gated in the manager",
     ),
+    (
+        "home/tests.rs",
+        1,
+        "test: a thread without a test home sees the normal folders",
+    ),
     ("library/marketplace/fetch.rs", 2, "test HTTP server"),
     (
         "network.rs",

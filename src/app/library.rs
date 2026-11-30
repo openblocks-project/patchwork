@@ -623,7 +623,7 @@ impl PatchworkApp {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Custom Node".to_string());
-        let mut dialog = rfd::FileDialog::new()
+        let mut dialog = crate::home::file_dialog()
             .set_title("Duplicate for Editing")
             .add_filter("Patchwork Custom Node", &["pwnode"])
             .set_file_name(format!("{stem} copy.pwnode"));
@@ -632,7 +632,7 @@ impl PatchworkApp {
             .as_ref()
             .map(std::path::PathBuf::from)
             .filter(|p| p.is_dir())
-            .or_else(dirs::document_dir);
+            .or_else(crate::home::documents_dir);
         if let Some(dir) = start_dir {
             dialog = dialog.set_directory(dir);
         }

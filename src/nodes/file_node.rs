@@ -332,7 +332,7 @@ impl NodeBehavior for FileNode {
         // Open button + path field
         ui.horizontal(|ui| {
             if ui.button("Open...").clicked() {
-                if let Some(fp) = rfd::FileDialog::new()
+                if let Some(fp) = crate::home::file_dialog()
                     .add_filter("All files", &["*"])
                     .pick_file()
                 {

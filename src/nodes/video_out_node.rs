@@ -1466,7 +1466,7 @@ impl VideoOutNode {
                     } else {
                         std::path::PathBuf::from(self.recorder_path.trim())
                     };
-                    let mut dlg = rfd::FileDialog::new()
+                    let mut dlg = crate::home::file_dialog()
                         .add_filter(codec.extension(), &[codec.extension()])
                         .set_file_name(
                             initial
@@ -1710,7 +1710,7 @@ fn default_recorder_path(
     codec: crate::video_io::file_recorder::Codec,
     node_id: NodeId,
 ) -> std::path::PathBuf {
-    let movies = dirs::home_dir()
+    let movies = crate::home::home_dir()
         .map(|h| h.join("Movies"))
         .unwrap_or_else(|| std::path::PathBuf::from("."));
     let secs = std::time::SystemTime::now()

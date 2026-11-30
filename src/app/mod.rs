@@ -3727,22 +3727,27 @@ impl PatchworkApp {
                 // Pin indicator — solid accent circle with white pin icon
                 if is_pinned {
                     // let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("pins")));
-                    let painter = ctx.layer_painter(r.response.layer_id);
+                    // Inside the node's own rectangle (and clipped to it), so
+                    // the badge never spills onto the tab bar or a window
+                    // above the node.
+                    let painter = ctx
+                        .layer_painter(r.response.layer_id)
+                        .with_clip_rect(r.response.rect);
                     let badge_center =
-                        egui::pos2(r.response.rect.left() + 12.0, r.response.rect.top() - 4.0);
+                        egui::pos2(r.response.rect.left() + 12.0, r.response.rect.top() + 12.0);
                     let theme_accent = ctx
                         .data_mut(|d| d.get_temp::<[u8; 3]>(egui::Id::new("theme_accent")))
                         .unwrap_or([80, 160, 255]);
                     let accent_color =
                         egui::Color32::from_rgb(theme_accent[0], theme_accent[1], theme_accent[2]);
-                    // Solid accent background circle (24x24 = radius 12)
-                    painter.circle_filled(badge_center, 12.0, accent_color);
+                    // Solid accent background circle (radius 9)
+                    painter.circle_filled(badge_center, 9.0, accent_color);
                     // White pin icon on top
                     painter.text(
                         badge_center,
                         egui::Align2::CENTER_CENTER,
                         crate::icons::PUSH_PIN,
-                        egui::FontId::proportional(13.0),
+                        egui::FontId::proportional(11.0),
                         egui::Color32::WHITE,
                     );
                 }
@@ -5398,7 +5403,7 @@ match validation_result {
                         }
                     }
                     if ui.button("Browse Firmware...").clicked() {
-                        if let Some(path) = rfd::FileDialog::new()
+                        if let Some(path) = crate::home::file_dialog()
                             .set_title("Select ESP32 or Raspberry Pi Pico Firmware")
                             .add_filter("Supported Firmware", &["bin", "uf2"])
                             .add_filter("ESP32 Firmware", &["bin"])
@@ -5845,7 +5850,7 @@ match validation_result {
                         .set_level(rfd::MessageLevel::Error)
                         .set_buttons(rfd::MessageButtons::Ok)
                         .show();
-                } else if let Some(parent_dir) = rfd::FileDialog::new()
+                } else if let Some(parent_dir) = crate::home::file_dialog()
                     .set_title("Choose Where to Save Project")
                     .pick_folder()
                 {

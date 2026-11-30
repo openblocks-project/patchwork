@@ -71,13 +71,9 @@ pub fn legacy_library_dir() -> Option<PathBuf> {
     if !cfg!(windows) {
         return None;
     }
-    let appdata = std::env::var_os("APPDATA")?;
-    Some(
-        PathBuf::from(appdata)
-            .join("Patchwork")
-            .join("library")
-            .join("nodes"),
-    )
+    // The isolated profile's own AppData when QA isolation is active.
+    let appdata = crate::home::roaming_app_data()?;
+    Some(appdata.join("Patchwork").join("library").join("nodes"))
 }
 
 fn is_pwnode(path: &Path) -> bool {

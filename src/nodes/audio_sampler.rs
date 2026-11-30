@@ -766,7 +766,7 @@ pub fn render(
                         .on_hover_text("Save as WAV")
                         .clicked()
                     {
-                        if let Some(path) = rfd::FileDialog::new()
+                        if let Some(path) = crate::home::file_dialog()
                             .add_filter("WAV Audio", &["wav"])
                             .set_file_name("recording.wav")
                             .save_file()

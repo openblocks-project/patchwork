@@ -398,7 +398,7 @@ pub fn render(
     // Open / Save buttons
     ui.horizontal(|ui| {
         if ui.button("Open...").clicked() {
-            if let Some(p) = rfd::FileDialog::new()
+            if let Some(p) = crate::home::file_dialog()
                 .add_filter("Images", &["png", "jpg", "jpeg", "gif", "bmp", "webp"])
                 .pick_file()
             {
@@ -408,7 +408,7 @@ pub fn render(
         }
         if ui.button("Save...").clicked() {
             if let Some(img) = image_data.as_ref().filter(|i| !i.pixels.is_empty()) {
-                if let Some(p) = rfd::FileDialog::new()
+                if let Some(p) = crate::home::file_dialog()
                     .add_filter("PNG", &["png"])
                     .add_filter("JPEG", &["jpg", "jpeg"])
                     .save_file()

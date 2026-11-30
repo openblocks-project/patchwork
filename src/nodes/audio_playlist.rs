@@ -417,7 +417,7 @@ pub fn render(
     // ── Add tracks button ─────────────────────────────────────────────
     ui.horizontal(|ui| {
         if ui.button("+ Add tracks").clicked() {
-            if let Some(paths) = rfd::FileDialog::new()
+            if let Some(paths) = crate::home::file_dialog()
                 .add_filter("Audio", &["mp3", "wav", "ogg", "flac", "aac", "m4a"])
                 .pick_files()
             {

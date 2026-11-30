@@ -1362,7 +1362,7 @@ impl NodeBehavior for TtsNode {
         ui.horizontal(|ui| {
             ui.label("Model:");
             if ui.button("Load .onnx").clicked() {
-                if let Some(path) = rfd::FileDialog::new()
+                if let Some(path) = crate::home::file_dialog()
                     .add_filter("Piper ONNX", &["onnx"])
                     .pick_file()
                 {
@@ -1391,7 +1391,7 @@ impl NodeBehavior for TtsNode {
         ui.horizontal(|ui| {
             ui.label("Config:");
             if ui.button("Load .json").clicked() {
-                if let Some(path) = rfd::FileDialog::new()
+                if let Some(path) = crate::home::file_dialog()
                     .add_filter("Piper Config", &["json"])
                     .pick_file()
                 {

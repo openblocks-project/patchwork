@@ -43,7 +43,7 @@
 // //     ui.horizontal(|ui| {
 // //         ui.label("Model:");
 // //         if ui.button("Load .onnx").clicked() {
-// //             if let Some(p) = rfd::FileDialog::new()
+// //             if let Some(p) = crate::home::file_dialog()
 // //                 .add_filter("ONNX", &["onnx"])
 // //                 .pick_file()
 // //             {
@@ -66,7 +66,7 @@
 // //         ui.horizontal(|ui| {
 // //             ui.label("Labels:");
 // //             if ui.button("Load .txt").clicked() {
-// //                 if let Some(p) = rfd::FileDialog::new()
+// //                 if let Some(p) = crate::home::file_dialog()
 // //                     .add_filter("Text", &["txt", "csv"])
 // //                     .pick_file()
 // //                 {
@@ -2458,7 +2458,7 @@
 //     ui.horizontal(|ui| {
 //         ui.label("Model:");
 //         if ui.button("Load .onnx").clicked() {
-//             if let Some(p) = rfd::FileDialog::new()
+//             if let Some(p) = crate::home::file_dialog()
 //                 .add_filter("ONNX", &["onnx"])
 //                 .pick_file()
 //             {
@@ -2481,7 +2481,7 @@
 //         ui.horizontal(|ui| {
 //             ui.label("Labels:");
 //             if ui.button("Load .txt").clicked() {
-//                 if let Some(p) = rfd::FileDialog::new()
+//                 if let Some(p) = crate::home::file_dialog()
 //                     .add_filter("Text", &["txt", "csv"])
 //                     .pick_file()
 //                 {
@@ -4900,7 +4900,7 @@
 //     ui.horizontal(|ui| {
 //         ui.label("Model:");
 //         if ui.button("Load .onnx").clicked() {
-//             if let Some(p) = rfd::FileDialog::new()
+//             if let Some(p) = crate::home::file_dialog()
 //                 .add_filter("ONNX", &["onnx"])
 //                 .pick_file()
 //             {
@@ -4923,7 +4923,7 @@
 //         ui.horizontal(|ui| {
 //             ui.label("Labels:");
 //             if ui.button("Load .txt").clicked() {
-//                 if let Some(p) = rfd::FileDialog::new()
+//                 if let Some(p) = crate::home::file_dialog()
 //                     .add_filter("Text", &["txt", "csv"])
 //                     .pick_file()
 //                 {
@@ -7343,7 +7343,7 @@ pub fn render(
     ui.horizontal(|ui| {
         ui.label("Model:");
         if ui.button("Load .onnx").clicked() {
-            if let Some(p) = rfd::FileDialog::new()
+            if let Some(p) = crate::home::file_dialog()
                 .add_filter("ONNX", &["onnx"])
                 .pick_file()
             {
@@ -7369,7 +7369,7 @@ pub fn render(
         ui.horizontal(|ui| {
             ui.label("Labels:");
             if ui.button("Load .txt").clicked() {
-                if let Some(p) = rfd::FileDialog::new()
+                if let Some(p) = crate::home::file_dialog()
                     .add_filter("Text", &["txt", "csv"])
                     .pick_file()
                 {

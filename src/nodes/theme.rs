@@ -358,7 +358,7 @@ pub fn render(
                 "spacing": *spacing,
                 "use_hsl": *use_hsl,
             });
-            if let Some(path) = rfd::FileDialog::new()
+            if let Some(path) = crate::home::file_dialog()
                 .set_file_name("theme.json")
                 .add_filter("JSON", &["json"])
                 .save_file()
@@ -372,7 +372,7 @@ pub fn render(
             }
         }
         if ui.small_button("Open...").clicked() {
-            if let Some(path) = rfd::FileDialog::new()
+            if let Some(path) = crate::home::file_dialog()
                 .add_filter("JSON", &["json"])
                 .pick_file()
             {
@@ -911,7 +911,7 @@ pub fn render(
         } else {
             // File path input + open button
             if ui.small_button("Open").clicked() {
-                if let Some(p) = rfd::FileDialog::new()
+                if let Some(p) = crate::home::file_dialog()
                     .add_filter("Images", &["png", "jpg", "jpeg", "gif", "bmp", "webp"])
                     .pick_file()
                 {

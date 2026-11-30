@@ -1053,3 +1053,62 @@ fn a_synth_inside_a_custom_node_sounds_at_its_wired_pitch() {
     let (_, hz) = render_offline(&mut engine, 1);
     assert!((hz - 440.0).abs() < 3.0, "follows the new pitch ({hz} Hz)");
 }
+
+// A project loaded through MCP names its tab after its folder (as File →
+// Open does), so Save and Export as App know where it lives.
+#[test]
+fn a_project_loaded_through_mcp_names_its_tab() {
+    let dir = Dir::new("mcp_title");
+    let _home = crate::home::TestHome::new("mcp_title");
+    let project = dir.join("Stage Show");
+    std::fs::create_dir_all(&project).unwrap();
+    let mut graph = Graph::new();
+    graph.add_node(slider(4.0), [0.0, 0.0]);
+    std::fs::write(
+        project.join("project.json"),
+        serde_json::to_string(&graph).unwrap(),
+    )
+    .unwrap();
+
+    let mut app = PatchworkApp::new_for_test();
+    let id = app.documents.active().id;
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.mcp_rx = Some(rx);
+    let (response_tx, response_rx) = std::sync::mpsc::channel();
+    tx.send(crate::mcp::McpRequest {
+        command: crate::mcp::McpCommand::LoadProject {
+            path: project.to_string_lossy().into_owned(),
+        },
+        response_tx,
+    })
+    .unwrap();
+    app.process_mcp_commands(&Default::default());
+    assert!(matches!(
+        response_rx.recv().unwrap(),
+        crate::mcp::McpResult::Json(_)
+    ));
+    assert_eq!(app.documents.active().id, id, "the same tab");
+    let labels = app.tab_labels();
+    assert_eq!(labels.len(), 1);
+    assert_eq!(labels[0].1, "Stage Show", "not \"Untitled\"");
+    assert_eq!(
+        app.project_path.as_deref().map(std::path::PathBuf::from),
+        Some(project.clone())
+    );
+
+    // A failed load changes nothing.
+    let (response_tx, response_rx) = std::sync::mpsc::channel();
+    tx.send(crate::mcp::McpRequest {
+        command: crate::mcp::McpCommand::LoadProject {
+            path: dir.join("missing").to_string_lossy().into_owned(),
+        },
+        response_tx,
+    })
+    .unwrap();
+    app.process_mcp_commands(&Default::default());
+    assert!(matches!(
+        response_rx.recv().unwrap(),
+        crate::mcp::McpResult::Error { .. }
+    ));
+    assert_eq!(app.tab_labels()[0].1, "Stage Show");
+}

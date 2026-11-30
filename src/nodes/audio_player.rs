@@ -225,7 +225,7 @@ pub fn render(
             egui::Color32::from_rgb(100, 100, 110),
         );
         if resp.clicked() {
-            if let Some(path) = rfd::FileDialog::new()
+            if let Some(path) = crate::home::file_dialog()
                 .add_filter("Audio", &["wav", "mp3", "ogg", "flac", "aac", "m4a"])
                 .pick_file()
             {
@@ -473,7 +473,7 @@ pub fn render(
                     )
                     .clicked()
                 {
-                    if let Some(path) = rfd::FileDialog::new()
+                    if let Some(path) = crate::home::file_dialog()
                         .add_filter("Audio", &["wav", "mp3", "ogg", "flac"])
                         .pick_file()
                     {

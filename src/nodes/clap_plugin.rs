@@ -128,7 +128,7 @@ pub fn render(
             egui::Color32::from_rgb(160, 80, 255),
         );
         if resp.clicked() {
-            if let Some(path) = rfd::FileDialog::new()
+            if let Some(path) = crate::home::file_dialog()
                 .add_filter("CLAP Plugin", &["clap"])
                 .pick_file()
             {

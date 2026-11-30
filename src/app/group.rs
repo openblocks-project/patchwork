@@ -114,7 +114,7 @@ impl PatchworkApp {
         };
 
         // ── Choose the file location ─────────────────────────────────────
-        let mut dialog = rfd::FileDialog::new()
+        let mut dialog = crate::home::file_dialog()
             .set_title("Save Custom Node")
             .add_filter("Patchwork Custom Node", &["pwnode"])
             .set_file_name(format!("{name}.pwnode"));
@@ -273,7 +273,7 @@ impl PatchworkApp {
         if !self.require_editable("Locate Custom Node") {
             return;
         }
-        let Some(path) = rfd::FileDialog::new()
+        let Some(path) = crate::home::file_dialog()
             .set_title("Locate Missing Custom Node")
             .add_filter("Patchwork custom node", &["pwnode"])
             .pick_file()

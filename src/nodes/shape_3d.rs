@@ -530,7 +530,7 @@ impl Shape3DNode {
         // landed on and swaps the path in place rather than spawning a
         // fresh node, so the in-node drop zone is purely visual feedback.)
         if response.clicked() {
-            if let Some(path) = rfd::FileDialog::new()
+            if let Some(path) = crate::home::file_dialog()
                 .add_filter("3D model", &["gltf", "glb"])
                 .pick_file()
             {

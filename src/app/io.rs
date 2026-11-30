@@ -790,6 +790,18 @@ pub(super) fn read_project_file(dir: &Path) -> Result<ProjectFile, String> {
     Ok(project)
 }
 
+/// The project folder of a path given to MCP `load_project`: the folder
+/// itself, or the folder holding a `project.json` (or other graph file).
+pub(super) fn mcp_loaded_project_dir(path: &Path) -> std::path::PathBuf {
+    if path.is_file() {
+        path.parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| path.to_path_buf())
+    } else {
+        path.to_path_buf()
+    }
+}
+
 fn session_path() -> std::path::PathBuf {
     let dir = crate::home::home_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
@@ -1910,6 +1922,7 @@ impl super::PatchworkApp {
         };
         // Drain all pending requests (non-blocking)
         let mut withheld_messages = Vec::new();
+        let mut adopted_project = false;
         while let Ok(request) = rx.try_recv() {
             // P4.3.2E2: an MCP edit never widens what the document may do.
             let before = self
@@ -1917,7 +1930,22 @@ impl super::PatchworkApp {
                 .content
                 .runnable()
                 .then(|| super::provenance::graph_uses(&self.graph));
+            // A project loaded through MCP becomes this tab's project, as
+            // with File → Open (its folder names the tab).
+            let loaded_dir = match &request.command {
+                crate::mcp::McpCommand::LoadProject { path } => {
+                    Some(mcp_loaded_project_dir(std::path::Path::new(path)))
+                }
+                _ => None,
+            };
             let result = crate::mcp::execute_command(request.command, &mut self.graph, values);
+            if let (Some(dir), crate::mcp::McpResult::Json(_)) = (loaded_dir, &result) {
+                if self.documents.active().kind == crate::document::DocumentKind::Project {
+                    self.project_path = Some(dir.to_string_lossy().into_owned());
+                    self.is_dirty = false;
+                    adopted_project = true;
+                }
+            }
             if let Some(before) = before {
                 let after = super::provenance::graph_uses(&self.graph);
                 let withheld =
@@ -1933,6 +1961,9 @@ impl super::PatchworkApp {
                 }
             }
             let _ = request.response_tx.send(result);
+        }
+        if adopted_project {
+            self.sync_active_document();
         }
         for message in withheld_messages {
             self.toast_warn(message);
@@ -1955,7 +1986,7 @@ impl super::PatchworkApp {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| document.title.clone());
 
-        let mut dialog = rfd::FileDialog::new()
+        let mut dialog = crate::home::file_dialog()
             .set_title("Save Custom Node As")
             .add_filter("Patchwork Custom Node", &["pwnode"])
             .set_file_name(format!("{stem}.pwnode"));
@@ -2134,7 +2165,7 @@ impl super::PatchworkApp {
     /// Save As — prompt for project name, then pick parent folder.
     pub(super) fn save_project(&mut self) -> bool {
         // Select the exact project folder.
-        let Some(project_dir) = rfd::FileDialog::new()
+        let Some(project_dir) = crate::home::file_dialog()
             .set_title("Select Patchwork Project Folder")
             .pick_folder()
         else {
@@ -2317,7 +2348,7 @@ impl super::PatchworkApp {
     }
 
     pub(super) fn load_project(&mut self) {
-        if let Some(path) = rfd::FileDialog::new()
+        if let Some(path) = crate::home::file_dialog()
             .add_filter("Patchwork", &["json"])
             .pick_file()
         {
@@ -3126,6 +3157,18 @@ mod session_tests {
             })
             .collect();
         assert_eq!(before, after);
+    }
+
+    // QA isolation: the session and the API keys live in the isolated home.
+    #[test]
+    fn session_and_keys_live_in_the_isolated_home() {
+        let home = crate::home::TestHome::new("isolation_session");
+        assert!(session_path().starts_with(&home.0), "{:?}", session_path());
+        assert!(
+            user_keys_path().starts_with(&home.0),
+            "{:?}",
+            user_keys_path()
+        );
     }
 }
 

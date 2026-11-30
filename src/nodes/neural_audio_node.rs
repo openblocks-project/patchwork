@@ -330,7 +330,7 @@ impl NodeBehavior for NeuralAudioNode {
         // ── Decoder + Encoder pickers ────────────────────────────────
         ui.horizontal(|ui| {
             if ui.small_button("📂 Decoder…").clicked() {
-                if let Some(path) = rfd::FileDialog::new()
+                if let Some(path) = crate::home::file_dialog()
                     .add_filter("ONNX model", &["onnx"])
                     .pick_file()
                 {
@@ -346,7 +346,7 @@ impl NodeBehavior for NeuralAudioNode {
         ui.horizontal(|ui| {
             let encoder_btn = ui.small_button("📂 Encoder…");
             if encoder_btn.clicked() {
-                if let Some(path) = rfd::FileDialog::new()
+                if let Some(path) = crate::home::file_dialog()
                     .add_filter("ONNX model", &["onnx"])
                     .pick_file()
                 {

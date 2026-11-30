@@ -2216,7 +2216,7 @@ impl VideoInNode {
         // ── File picker + path ───────────────────────────────────────
         ui.horizontal(|ui| {
             if ui.button(egui::RichText::new("📁 Open").small()).clicked() {
-                if let Some(p) = rfd::FileDialog::new()
+                if let Some(p) = crate::home::file_dialog()
                     .add_filter(
                         "Video",
                         &[

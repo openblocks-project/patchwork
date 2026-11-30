@@ -318,7 +318,7 @@ pub fn render(
     ui.separator();
     ui.horizontal(|ui| {
         if ui.small_button("Load...").clicked() {
-            if let Some(path) = rfd::FileDialog::new()
+            if let Some(path) = crate::home::file_dialog()
                 .add_filter("Rust", &["rs"])
                 .pick_file()
             {
@@ -330,7 +330,7 @@ pub fn render(
             }
         }
         if ui.small_button("Save...").clicked() {
-            if let Some(path) = rfd::FileDialog::new()
+            if let Some(path) = crate::home::file_dialog()
                 .add_filter("Rust", &["rs"])
                 .save_file()
             {

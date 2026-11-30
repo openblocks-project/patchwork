@@ -921,7 +921,7 @@ impl super::PatchworkApp {
         if !self.require_editable("Insert Custom Node") {
             return;
         }
-        let Some(path) = rfd::FileDialog::new()
+        let Some(path) = crate::home::file_dialog()
             .add_filter("Patchwork Custom Node", &["pwnode"])
             .pick_file()
         else {
@@ -966,7 +966,7 @@ impl super::PatchworkApp {
             return;
         }
 
-        // let Some(path) = rfd::FileDialog::new()
+        // let Some(path) = crate::home::file_dialog()
         //     .add_filter("Patchwork Custom Node", &["pwnode"])
         //     .pick_file()
         // else {
@@ -1033,15 +1033,32 @@ impl super::PatchworkApp {
             overrides: Default::default(),
         };
 
-        let instance_count = self
+        // Placed where it overlaps no node already on the canvas (their
+        // drawn sizes, or a typical size for nodes not drawn yet).
+        let instance_size = self
             .graph
             .nodes
-            .values()
-            .filter(|node| matches!(&node.node_type, NodeType::CustomNodeInstance { .. }))
-            .count();
-        let offset = (instance_count % 8) as f32 * 45.0;
+            .iter()
+            .filter(|(_, node)| matches!(&node.node_type, NodeType::CustomNodeInstance { .. }))
+            .filter_map(|(id, _)| self.node_rects.get(id).map(|r| r.size()))
+            .fold(egui::vec2(260.0, 420.0), |a, b| a.max(b));
+        let occupied: Vec<egui::Rect> = self
+            .graph
+            .nodes
+            .iter()
+            .filter(|(id, _)| !self.pinned_nodes.contains(id))
+            .map(|(id, node)| {
+                let size = self
+                    .node_rects
+                    .get(id)
+                    .map(|r| r.size())
+                    .unwrap_or(egui::vec2(200.0, 150.0));
+                egui::Rect::from_min_size(egui::pos2(node.pos[0], node.pos[1]), size)
+            })
+            .collect();
+        let position = free_insert_position(&occupied, instance_size);
         self.push_undo();
-        self.add_node_selected(ctx, instance, [350.0 + offset, 250.0 + offset]);
+        self.add_node_selected(ctx, instance, position);
         self.is_dirty = true;
     }
     /// Check for file/zoom actions from system nodes (communicated via egui temp data).
@@ -1117,7 +1134,7 @@ impl super::PatchworkApp {
             self.load_project();
         }
         if open_custom_node {
-            if let Some(path) = rfd::FileDialog::new()
+            if let Some(path) = crate::home::file_dialog()
                 .add_filter("Patchwork Custom Node", &["pwnode"])
                 .pick_file()
             {
@@ -1222,5 +1239,57 @@ impl super::PatchworkApp {
         }
         // Theme node is optional — not added by default.
         // Users can add it from the palette when needed.
+    }
+}
+
+/// Where a new custom-node instance goes: the first spot on a grid from the
+/// usual insert point whose footprint (`size`, plus a margin) overlaps none
+/// of the `occupied` canvas rectangles.
+pub(super) fn free_insert_position(occupied: &[egui::Rect], size: egui::Vec2) -> [f32; 2] {
+    let base = egui::pos2(350.0, 250.0);
+    let step = size + egui::vec2(40.0, 40.0);
+    for row in 0..20 {
+        for col in 0..6 {
+            let min = base + egui::vec2(col as f32 * step.x, row as f32 * step.y);
+            let footprint = egui::Rect::from_min_size(min, size).expand(10.0);
+            if !occupied.iter().any(|r| r.intersects(footprint)) {
+                return [min.x, min.y];
+            }
+        }
+    }
+    // A full canvas: past everything.
+    let right = occupied.iter().map(|r| r.max.x).fold(base.x, f32::max);
+    [right + 40.0, base.y]
+}
+
+#[cfg(test)]
+mod insert_position_tests {
+    use super::free_insert_position;
+    use eframe::egui;
+
+    // Consecutive Library or file insertions never overlap each other or
+    // other nodes.
+    #[test]
+    fn consecutive_insertions_never_overlap() {
+        let size = egui::vec2(260.0, 650.0);
+        let mut occupied = vec![egui::Rect::from_min_size(
+            egui::pos2(0.0, 0.0),
+            egui::vec2(300.0, 300.0),
+        )];
+        let mut placed = Vec::new();
+        for _ in 0..8 {
+            let p = free_insert_position(&occupied, size);
+            let rect = egui::Rect::from_min_size(egui::pos2(p[0], p[1]), size);
+            for other in &occupied {
+                assert!(!other.intersects(rect), "{rect:?} overlaps {other:?}");
+            }
+            occupied.push(rect);
+            placed.push(p);
+        }
+        assert_eq!(
+            placed[0],
+            [350.0, 250.0],
+            "the first goes to the usual point"
+        );
     }
 }
