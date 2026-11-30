@@ -2021,6 +2021,7 @@ impl super::PatchworkApp {
                 }
                 document.title = file.name.clone();
                 document.is_dirty = false;
+                document.disk_stamp = crate::document::file_stamp(&location);
                 self.project_path = Some(location.to_string_lossy().into_owned());
                 self.is_dirty = false;
                 self.documents.clear_resolved_paths();
@@ -2054,10 +2055,28 @@ impl super::PatchworkApp {
                 return false;
             }
 
+            // P3: never silently overwrite a change made to the file since
+            // this tab read it (another program, a restore, a second copy).
+            if self.documents.active().changed_on_disk() {
+                let overwrite = rfd::MessageDialog::new()
+                    .set_title("Custom Node Changed on Disk")
+                    .set_description(format!(
+                        "{} was changed outside this tab since it was opened or last saved.\n\n\
+                         Overwrite it with this tab's version? (No keeps the file; use \
+                         Save As to keep both.)",
+                        path.display()
+                    ))
+                    .set_buttons(rfd::MessageButtons::YesNo)
+                    .show();
+                if overwrite != rfd::MessageDialogResult::Yes {
+                    return false;
+                }
+            }
             let existing = match crate::document::CustomNodeFile::load(&path) {
                 Ok(file) => file,
                 Err(error) => {
                     crate::system_log::error(format!("Cannot save custom node: {error}"));
+                    self.toast_error(format!("Cannot save custom node: {error}"));
                     return false;
                 }
             };
@@ -2078,6 +2097,7 @@ impl super::PatchworkApp {
                 crate::graph::Graph::validate_custom_node_save(&custom_node.graph, &path)
             {
                 crate::system_log::error(format!("Cannot save custom node: {error}"));
+                self.toast_error(format!("Cannot save custom node: {error}"));
                 return false;
             }
             match custom_node.save_with_digest(&path) {
@@ -2088,6 +2108,7 @@ impl super::PatchworkApp {
                     );
                     self.is_dirty = false;
                     self.documents.active_mut().is_dirty = false;
+                    self.documents.active_mut().disk_stamp = crate::document::file_stamp(&path);
                     // P3: Update instances of this custom node in all open documents.
                     self.refresh_custom_node_instances(
                         &path,
@@ -2098,6 +2119,7 @@ impl super::PatchworkApp {
                 }
                 Err(error) => {
                     crate::system_log::error(format!("Failed to save custom node: {error}"));
+                    self.toast_error(format!("Failed to save custom node: {error}"));
                     return false;
                 }
             }

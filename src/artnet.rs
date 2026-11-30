@@ -250,6 +250,20 @@ impl ArtNetManager {
         self.listeners.contains_key(&node_id)
     }
 
+    /// P3: end the running document's session: every connection, whichever
+    /// node opened it, is closed (a background tab never keeps a device, and
+    /// a node with the same id in another tab cannot inherit one).
+    pub fn release_all(&mut self) {
+        self.listeners.clear();
+        self.sequence.clear();
+        self.last_sent.clear();
+    }
+
+    #[allow(dead_code)]
+    pub fn open_count(&self) -> usize {
+        self.listeners.len()
+    }
+
     pub fn cleanup_node(&mut self, node_id: NodeId) {
         self.listeners.remove(&node_id);
         self.sequence.remove(&node_id);

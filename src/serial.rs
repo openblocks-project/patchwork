@@ -23,6 +23,16 @@ struct SerialConn {
     rx: mpsc::Receiver<String>,
     // Keep the thread handle alive (it dies when writer is dropped)
     _handle: std::thread::JoinHandle<()>,
+    /// Set when the connection is dropped: the reader thread exits at its
+    /// next read timeout and closes its handle, so the port is free again
+    /// (it would otherwise stay open until a line arrived).
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for SerialConn {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 pub struct SerialManager {
@@ -109,13 +119,17 @@ impl SerialManager {
             return;
         };
         let (tx, rx) = mpsc::channel();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = stop.clone();
 
         let handle = crate::capability::spawn(move || {
             let mut reader = BufReader::new(reader_port);
             let mut line = String::new();
             loop {
                 // P4.3.2E2: stop reading once the node's rights are revoked.
-                if !crate::capability::still_allowed(crate::capability::Capability::Devices) {
+                if stopped.load(std::sync::atomic::Ordering::Relaxed)
+                    || !crate::capability::still_allowed(crate::capability::Capability::Devices)
+                {
                     break;
                 }
                 line.clear();
@@ -139,6 +153,7 @@ impl SerialManager {
                 writer: port,
                 rx,
                 _handle: handle,
+                stop,
             },
         );
     }
@@ -156,6 +171,18 @@ impl SerialManager {
             lines.push(line);
         }
         lines
+    }
+
+    /// P3: end the running document's session: every connection, whichever
+    /// node opened it, is closed (a background tab never keeps a device, and
+    /// a node with the same id in another tab cannot inherit one).
+    pub fn release_all(&mut self) {
+        self.connections.clear();
+    }
+
+    #[allow(dead_code)]
+    pub fn open_count(&self) -> usize {
+        self.connections.len()
     }
 
     pub fn cleanup_node(&mut self, node_id: NodeId) {

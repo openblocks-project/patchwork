@@ -514,6 +514,13 @@ impl ObManager {
     }
 
     /// Cleanup when a node is deleted
+    /// P3: end the running document's session: every connection, whichever
+    /// node opened it, is closed (a background tab never keeps a device, and
+    /// a node with the same id in another tab cannot inherit one).
+    pub fn release_all(&mut self) {
+        self.hubs.clear();
+    }
+
     pub fn cleanup_node(&mut self, node_id: NodeId) {
         self.hubs.remove(&node_id);
     }

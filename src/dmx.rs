@@ -230,6 +230,26 @@ impl DmxManager {
         self.inputs.contains_key(&node_id)
     }
 
+    /// P3: end the running document's session: every connection, whichever
+    /// node opened it, is closed (a background tab never keeps a device, and
+    /// a node with the same id in another tab cannot inherit one).
+    pub fn release_all(&mut self) {
+        let ids: Vec<NodeId> = self
+            .outputs
+            .keys()
+            .chain(self.inputs.keys())
+            .copied()
+            .collect();
+        for id in ids {
+            self.cleanup_node(id);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn open_count(&self) -> usize {
+        self.outputs.len() + self.inputs.len()
+    }
+
     pub fn cleanup_node(&mut self, node_id: NodeId) {
         self.close_output(node_id);
         self.close_input(node_id);

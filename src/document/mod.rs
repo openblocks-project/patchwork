@@ -603,6 +603,20 @@ pub struct Document {
     pub undo_history: UndoHistory,
     /// P4.1: a published Library package version; never editable or saved.
     pub read_only: bool,
+    /// P3: the definition file's modification time and size when this tab
+    /// last read or wrote it, so a change made elsewhere (another program,
+    /// a restore) is noticed before this tab overwrites it.
+    pub disk_stamp: Option<FileStamp>,
+}
+
+/// A file's modification time and size.
+pub type FileStamp = (Option<std::time::SystemTime>, u64);
+
+/// The current stamp of `path`, if it exists.
+pub fn file_stamp(path: &std::path::Path) -> Option<FileStamp> {
+    std::fs::metadata(path)
+        .ok()
+        .map(|m| (m.modified().ok(), m.len()))
 }
 
 impl Document {
@@ -625,6 +639,7 @@ impl Document {
 
             is_dirty: false,
             read_only: false,
+            disk_stamp: None,
         }
     }
 
@@ -664,6 +679,15 @@ impl Document {
         }
         self.path = path;
         Ok(())
+    }
+
+    /// Whether this tab's file was changed on disk since the tab last read
+    /// or wrote it (saving would overwrite someone else's change).
+    pub fn changed_on_disk(&self) -> bool {
+        match (&self.path, &self.disk_stamp) {
+            (Some(path), Some(stamp)) => file_stamp(path).as_ref() != Some(stamp),
+            _ => false,
+        }
     }
 
     /// For a read-only document, replace `live` with the stored

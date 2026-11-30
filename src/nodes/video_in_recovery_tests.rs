@@ -244,11 +244,8 @@ fn a_first_capture_that_never_sends_a_frame_is_restarted() {
     // Everything it held is released before the retry: the capture and
     // the device claim.
     assert_eq!(open_now(), 0);
-    let claimed = CAMERA_OWNERS
-        .lock()
-        .unwrap()
-        .get(&(VideoSource::Camera, node.device_index()))
-        .copied();
+    let claimed =
+        camera_owners(|o| o.get(&(VideoSource::Camera, node.device_index())).copied()).flatten();
     assert_eq!(claimed, None);
     // The retry then takes the device again.
     will_open(1);
@@ -299,7 +296,9 @@ fn recovery_stops_when_the_camera_is_no_longer_required() {
     run_unavailable(&mut node, t0, &mut t, t0 + Duration::from_secs(120));
     assert_eq!(opens(), before);
 
-    // Another source chosen.
+    // Another source chosen. (Each scenario's node is dropped before the
+    // next one: a live node keeps the camera it claimed.)
+    drop(node);
     let mut node = camera();
     let until = t + Duration::from_secs(25);
     run_unavailable(&mut node, t0, &mut t, until);
@@ -310,6 +309,7 @@ fn recovery_stops_when_the_camera_is_no_longer_required() {
     assert_eq!(opens(), before);
 
     // The project closes (the node is dropped): its capture ends with it.
+    drop(node);
     let mut node = camera();
     will_open(1);
     frame(&mut node, true, t);
@@ -412,4 +412,29 @@ fn closing_the_project_ends_its_camera_capture() {
     assert_eq!(open_now(), 1);
     drop(graph);
     assert_eq!(open_now(), 0, "the capture ended with the project");
+}
+
+// P3: a camera is claimed by the node object, never by its graph-local id:
+// two documents (or a custom node's inner node) can use the same id.
+#[test]
+fn nodes_with_the_same_id_cannot_both_claim_a_camera() {
+    let camera = || {
+        let mut node = VideoInNode::default();
+        node.source = VideoSource::Camera;
+        node.device_id = "57".to_string();
+        node
+    };
+    let first = camera();
+    let second = camera();
+    assert_eq!(first.claim_camera(7), Ok(()));
+    assert_eq!(first.claim_camera(7), Ok(()), "claiming again is fine");
+    assert_eq!(
+        second.claim_camera(7),
+        Err(7),
+        "same id, other node: refused"
+    );
+    // A dropped node (deleted, undone, its tab closed) gives the camera up.
+    drop(first);
+    assert_eq!(second.claim_camera(7), Ok(()));
+    second.release_camera(7);
 }

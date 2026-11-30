@@ -32,6 +32,15 @@ pub struct ReceivedOsc {
 struct Listener {
     _thread: std::thread::JoinHandle<()>,
     rx: mpsc::Receiver<ReceivedOsc>,
+    /// Set when the listener is dropped (node deleted, document closed or
+    /// left): the thread exits and closes its socket, freeing the port.
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 pub struct OscManager {
@@ -106,14 +115,18 @@ impl OscManager {
                         .ok();
 
                     let (tx, rx) = mpsc::channel();
+                    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let stopped = stop.clone();
                     // P4.3.2E2: the listener keeps the node's rights and
                     // closes its socket once they are revoked.
                     let handle = crate::capability::spawn(move || {
                         let mut buf = [0u8; 4096];
                         loop {
-                            if !crate::capability::still_allowed(
-                                crate::capability::Capability::Network,
-                            ) {
+                            if stopped.load(std::sync::atomic::Ordering::Relaxed)
+                                || !crate::capability::still_allowed(
+                                    crate::capability::Capability::Network,
+                                )
+                            {
                                 break;
                             }
                             match socket.recv_from(&mut buf) {
@@ -123,7 +136,12 @@ impl OscManager {
                                         Self::extract_messages(&packet, &tx);
                                     }
                                 }
-                                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                                // A read timeout is reported as WouldBlock on
+                                // Unix and TimedOut on Windows.
+                                Err(ref e)
+                                    if e.kind() == std::io::ErrorKind::WouldBlock
+                                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                                {
                                     std::thread::sleep(std::time::Duration::from_millis(1));
                                 }
                                 Err(_) => break,
@@ -135,6 +153,7 @@ impl OscManager {
                         Listener {
                             _thread: handle,
                             rx,
+                            stop,
                         },
                     );
                 }
@@ -223,6 +242,19 @@ impl OscManager {
 
     pub fn is_listening(&self, node_id: NodeId) -> bool {
         self.listeners.contains_key(&node_id)
+    }
+
+    /// P3: end the running document's session: every connection, whichever
+    /// node opened it, is closed (a background tab never keeps a device, and
+    /// a node with the same id in another tab cannot inherit one).
+    pub fn release_all(&mut self) {
+        self.listeners.clear();
+        self.last_sent.clear();
+    }
+
+    #[allow(dead_code)]
+    pub fn open_count(&self) -> usize {
+        self.listeners.len()
     }
 
     pub fn cleanup_node(&mut self, node_id: NodeId) {

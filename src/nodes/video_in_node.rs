@@ -147,6 +147,11 @@ pub struct VideoInNode {
     /// Player's recovery and its "camera unavailable" screen).
     #[serde(skip)]
     camera_watch: CameraWatch,
+    /// Who holds this node's camera claim: unique per node object, never
+    /// its graph-local id (two tabs, or a custom node's inner node, can use
+    /// the same id). Released when the node is dropped.
+    #[serde(skip, default = "fresh_camera_owner")]
+    camera_owner: u64,
 
     /// P6 Stage 2.9: the camera's microphone capture is running (or was
     /// attempted) because the Audio output is wired.
@@ -370,6 +375,7 @@ impl Clone for VideoInNode {
             player_start_attempts: 0,
             player_retry_at: None,
             camera_watch: CameraWatch::default(),
+            camera_owner: fresh_camera_owner(),
             camera_mic: false,
             status: String::new(),
             current_frame: None,
@@ -421,6 +427,7 @@ impl Default for VideoInNode {
             player_start_attempts: 0,
             player_retry_at: None,
             camera_watch: CameraWatch::default(),
+            camera_owner: fresh_camera_owner(),
             camera_mic: false,
             status: String::new(),
             current_frame: None,
@@ -476,9 +483,46 @@ impl Default for VideoInNode {
 /// Camera device 0 don't conflict (different AVFoundation
 /// subsystems). NDI / Syphon don't use this registry — they're
 /// publish-subscribe and support any number of concurrent receivers.
-static CAMERA_OWNERS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<(VideoSource, u32), NodeId>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+type CameraOwners = std::collections::HashMap<(VideoSource, u32), (u64, NodeId)>;
+
+#[cfg(not(test))]
+static CAMERA_OWNERS: std::sync::LazyLock<std::sync::Mutex<CameraOwners>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(test)]
+thread_local! {
+    /// Tests run in parallel threads, each with its own simulated cameras.
+    static CAMERA_OWNERS: std::cell::RefCell<CameraOwners> = Default::default();
+}
+
+/// Run `f` on the camera ownership registry (`None` if it is unusable).
+fn camera_owners<R>(f: impl FnOnce(&mut CameraOwners) -> R) -> Option<R> {
+    #[cfg(not(test))]
+    {
+        CAMERA_OWNERS.lock().ok().map(|mut owners| f(&mut owners))
+    }
+    #[cfg(test)]
+    {
+        CAMERA_OWNERS
+            .try_with(|owners| owners.try_borrow_mut().ok().map(|mut o| f(&mut o)))
+            .ok()
+            .flatten()
+    }
+}
+
+fn fresh_camera_owner() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+impl Drop for VideoInNode {
+    /// A node that goes away (deleted, undone, its tab or custom node
+    /// closed) gives up any camera it claimed.
+    fn drop(&mut self) {
+        let owner = self.camera_owner;
+        camera_owners(|owners| owners.retain(|_, (held, _)| *held != owner));
+    }
+}
 
 impl VideoInNode {
     /// P6 Stage 2.8: the Player's first start attempts, and the pause
@@ -755,31 +799,25 @@ impl VideoInNode {
             return Ok(());
         }
         let key = (self.source, self.device_index());
-        let mut owners = match CAMERA_OWNERS.lock() {
-            Ok(o) => o,
-            Err(_) => return Ok(()), // mutex poisoned — don't block the user
-        };
-        match owners.get(&key).copied() {
-            Some(existing) if existing != node_id => Err(existing),
+        let me = self.camera_owner;
+        // An unusable registry (poisoned mutex) never blocks the user.
+        camera_owners(|owners| match owners.get(&key).copied() {
+            Some((owner, existing)) if owner != me => Err(existing),
             _ => {
-                owners.insert(key, node_id);
+                owners.insert(key, (me, node_id));
                 Ok(())
             }
-        }
+        })
+        .unwrap_or(Ok(()))
     }
 
     /// Drop our claim on the device. Safe to call when we don't hold
     /// one; the entry only gets removed if it still points at us.
-    fn release_camera(&self, node_id: NodeId) {
-        if !matches!(self.source, VideoSource::Camera | VideoSource::Screen) {
-            return;
-        }
-        let key = (self.source, self.device_index());
-        if let Ok(mut owners) = CAMERA_OWNERS.lock() {
-            if owners.get(&key).copied() == Some(node_id) {
-                owners.remove(&key);
-            }
-        }
+    fn release_camera(&self, _node_id: NodeId) {
+        // Every claim this node holds, whatever its source is now (a source
+        // changed from Camera to File must free the camera it had).
+        let me = self.camera_owner;
+        camera_owners(|owners| owners.retain(|_, (owner, _)| *owner != me));
     }
 
     fn open_decoder(&mut self, node_id: NodeId, start_time: f32) {
@@ -1124,14 +1162,14 @@ impl NodeBehavior for VideoInNode {
         serde_json::to_value(self).unwrap_or_default()
     }
     fn load_state(&mut self, state: &serde_json::Value) {
-        if let Ok(l) = serde_json::from_value::<VideoInNode>(state.clone()) {
+        if let Ok(mut l) = serde_json::from_value::<VideoInNode>(state.clone()) {
             self.source = l.source;
-            self.device_id = l.device_id;
+            self.device_id = std::mem::take(&mut l.device_id);
             self.res_w = l.res_w;
             self.res_h = l.res_h;
             self.loop_playback = l.loop_playback;
             self.volume = l.volume;
-            self.cached_path = l.cached_path;
+            self.cached_path = std::mem::take(&mut l.cached_path);
             self.duration_secs = l.duration_secs;
             self.mirror_h = l.mirror_h;
             self.mirror_v = l.mirror_v;

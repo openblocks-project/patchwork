@@ -10,6 +10,8 @@ pub struct DocumentManager {
     /// Cache of custom-node file references resolved to canonical paths.
     /// Avoids filesystem lookups every frame when counting usages.
     resolved_paths: HashMap<String, Option<PathBuf>>,
+    /// Instances nested in each definition (for "used ×N").
+    nested_counts: HashMap<PathBuf, NestedCount>,
     /// While true (quit dialog open) documents cannot be activated, closed
     /// or opened, except through `activate_for_quit`.
     locked: bool,
@@ -20,6 +22,79 @@ pub struct DocumentManager {
     blocked: Option<crate::library::trust::authorize::Blocked>,
 }
 
+/// Instances (by canonical definition path) that run inside the definition
+/// at `path`, at every nesting level, read statically and cached by the
+/// file's modification time and size.
+fn nested_usage(
+    cache: &mut HashMap<PathBuf, NestedCount>,
+    path: &std::path::Path,
+    depth: usize,
+) -> HashMap<PathBuf, usize> {
+    const MAX_DEPTH: usize = 8;
+    if depth >= MAX_DEPTH {
+        return HashMap::new();
+    }
+    // The tab bar asks every frame: files are looked at again at most once
+    // a second.
+    let now = std::time::Instant::now();
+    if let Some(cached) = cache.get(path) {
+        if now.duration_since(cached.checked) < std::time::Duration::from_secs(1) {
+            return cached.counts.clone();
+        }
+    }
+    let stamp = std::fs::metadata(path)
+        .ok()
+        .map(|m| (m.modified().ok(), m.len()));
+    if let Some(cached) = cache.get_mut(path) {
+        if cached.stamp == stamp {
+            cached.checked = now;
+            return cached.counts.clone();
+        }
+    }
+    let mut counts: HashMap<PathBuf, usize> = HashMap::new();
+    if let Ok(raw) = crate::document::read_custom_node_static(path) {
+        let parent = path.parent().unwrap_or(std::path::Path::new("."));
+        for instance in &raw.instances {
+            if instance.file.is_empty() {
+                continue;
+            }
+            let child = std::path::Path::new(&instance.file);
+            let child = if child.is_absolute() {
+                child.to_path_buf()
+            } else {
+                parent.join(child)
+            };
+            let Ok(child) = std::fs::canonicalize(&child) else {
+                continue;
+            };
+            if child == path {
+                continue;
+            }
+            *counts.entry(child.clone()).or_insert(0) += 1;
+            for (inner, count) in nested_usage(cache, &child, depth + 1) {
+                *counts.entry(inner).or_insert(0) += count;
+            }
+        }
+    }
+    cache.insert(
+        path.to_path_buf(),
+        NestedCount {
+            stamp,
+            checked: now,
+            counts: counts.clone(),
+        },
+    );
+    counts
+}
+
+/// Cached nested-instance counts of one definition file.
+#[derive(Debug, Clone)]
+struct NestedCount {
+    stamp: Option<(Option<std::time::SystemTime>, u64)>,
+    checked: std::time::Instant,
+    counts: HashMap<PathBuf, usize>,
+}
+
 impl DocumentManager {
     pub fn new() -> Self {
         Self {
@@ -27,6 +102,7 @@ impl DocumentManager {
             active: 0,
             next_id: 2,
             resolved_paths: HashMap::new(),
+            nested_counts: HashMap::new(),
             locked: false,
             trust: Default::default(),
             blocked: None,
@@ -161,11 +237,19 @@ impl DocumentManager {
             .find(|doc| doc.id == id)
             .expect("Newly created document must exist");
 
+        document.disk_stamp = super::file_stamp(&path);
         document.graph = custom_node.graph;
         document.graph.definition_parameters = custom_node.parameters;
         // P4.1: published package versions open read-only.
         // Published packages and their bundled dependencies are read-only.
         document.read_only = crate::library::package::is_inside_published_package(&canonical_path);
+        // P3: an editable custom node's tab is named after its file, like a
+        // project's (a published package version keeps its package name).
+        if !document.read_only {
+            if let Some(stem) = canonical_path.file_stem() {
+                document.title = stem.to_string_lossy().into_owned();
+            }
+        }
         document.path = Some(canonical_path);
         document.is_dirty = false;
 
@@ -174,6 +258,10 @@ impl DocumentManager {
     /// Count how many custom-node instances in the open documents reference
     /// each open custom-node document. Returns document id -> usage count for
     /// every custom-node tab that has a path (including zero counts).
+    ///
+    /// Instances nested in other custom nodes count once per place they run:
+    /// an instance of a node whose definition holds two instances of X uses
+    /// X twice.
     ///
     /// `active_graph` is the live graph of the active document, which is newer
     /// than the copy stored in `documents[active]`.
@@ -205,12 +293,16 @@ impl DocumentManager {
                     .resolved_paths
                     .entry(file.clone())
                     .or_insert_with(|| crate::graph::canonical_custom_node_path(file));
-                let Some(resolved) = resolved else {
+                let Some(resolved) = resolved.clone() else {
                     continue;
                 };
+                let nested = nested_usage(&mut self.nested_counts, &resolved, 0);
                 for (id, path) in &targets {
-                    if path == resolved {
+                    if *path == resolved {
                         *usage.entry(*id).or_insert(0) += 1;
+                    }
+                    if let Some(count) = nested.get(path) {
+                        *usage.entry(*id).or_insert(0) += count;
                     }
                 }
             }
@@ -222,6 +314,7 @@ impl DocumentManager {
     /// Forget cached path resolutions (e.g. after files were saved or moved).
     pub fn clear_resolved_paths(&mut self) {
         self.resolved_paths.clear();
+        self.nested_counts.clear();
     }
 
     pub fn activate(&mut self, id: u64) -> bool {

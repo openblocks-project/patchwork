@@ -161,6 +161,8 @@ mod provenance_tests;
 #[cfg(test)]
 mod revocation_tests;
 mod share;
+#[cfg(test)]
+mod tabs_tests;
 mod toast;
 mod trust;
 pub(crate) mod undo;
@@ -322,6 +324,9 @@ pub struct PatchworkApp {
     group_selection: std::collections::HashSet<NodeId>,
     /// P2: .pwnode files created by grouping this session (Project Nodes).
     project_custom_nodes: Vec<std::path::PathBuf>,
+    /// P3: runtime session of the active document; a new one starts each
+    /// time a document becomes active (see `end_document_session`).
+    document_session: u64,
     /// P2: cached scan of the project folder's custom nodes.
     project_node_scan: std::cell::RefCell<
         Option<(
@@ -415,12 +420,32 @@ impl PatchworkApp {
     }
 
     fn build(cc: &eframe::CreationContext<'_>, player_launch: Option<player::PlayerStart>) -> Self {
+        Self::build_mode(cc, player_launch, false)
+    }
+
+    /// An editor for app-level tests: no session restore, settings, MCP,
+    /// HID or device-enumeration threads, and nothing in the user's
+    /// profile is read for or written by it at construction.
+    #[cfg(test)]
+    pub(crate) fn new_for_test() -> Self {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx);
+        Self::build_mode(&cc, None, true)
+    }
+
+    fn build_mode(
+        cc: &eframe::CreationContext<'_>,
+        player_launch: Option<player::PlayerStart>,
+        test: bool,
+    ) -> Self {
         crate::icons::setup(&cc.egui_ctx);
 
         // Apply persisted user settings — currently runs LRU eviction
         // on the image cache so it can't grow without bound across
         // sessions. Failures here are non-fatal (defaults are sane).
-        crate::settings::Settings::load().apply_image_cache();
+        if !test {
+            crate::settings::Settings::load().apply_image_cache();
+        }
         let wgpu_render_state = cc.wgpu_render_state.clone();
         let (ml_tx, ml_rx) = std::sync::mpsc::channel();
         let (tts_tx, tts_rx) = std::sync::mpsc::channel();
@@ -454,6 +479,7 @@ impl PatchworkApp {
             group_name: String::new(),
             group_selection: std::collections::HashSet::new(),
             project_custom_nodes: Vec::new(),
+            document_session: 0,
             project_node_scan: Default::default(),
             library_cache: crate::library::LibraryCache::new(),
             publish_dialog: None,
@@ -527,7 +553,9 @@ impl PatchworkApp {
             ml_running: std::collections::HashSet::new(),
             tts_rx,
             tts_tx,
-            device_refresh_rx: {
+            device_refresh_rx: if test {
+                std::sync::mpsc::channel().1
+            } else {
                 let (tx, rx) = std::sync::mpsc::channel();
                 // Background thread enumerates devices every 5 seconds — never blocks UI
                 std::thread::spawn(move || {
@@ -614,7 +642,7 @@ impl PatchworkApp {
         // Always start MCP server thread — auto-detects if stdin is a pipe (Claude Desktop)
         // vs terminal (normal launch). If stdin is a terminal, the thread exits immediately.
         // P6: never in the Player (MCP commands edit the graph).
-        if player_launch.is_none() {
+        if player_launch.is_none() && !test {
             let (tx, rx) = std::sync::mpsc::channel();
             let log = app.mcp_log.clone();
             std::thread::spawn(move || crate::mcp::run_mcp_thread(tx, log));
@@ -625,7 +653,13 @@ impl PatchworkApp {
         // enumeration thread is spawned exactly once. We eager-initialize
         // here so HID devices are detected even before the user places an
         // OB Knob node.
-        let _ = crate::hid::global();
+        if !test {
+            let _ = crate::hid::global();
+        }
+        if test {
+            app.sync_active_document();
+            return app;
+        }
 
         // P6: the Player loads its project read-only and never restores or
         // saves the editor session.
@@ -4717,38 +4751,11 @@ impl eframe::App for PatchworkApp {
         egui::TopBottomPanel::top("document_tabs").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let active_id = self.documents.active().id;
-                // P3: How often each open custom node is used in open documents.
-                let usage = self.documents.custom_node_usage(&self.graph);
-
-                let tabs: Vec<(u64, String, bool)> = self
-                    .documents
-                    .documents
-                    .iter()
-                    .map(|doc| {
-                        let dirty = if doc.id == active_id {
-                            self.is_dirty
-                        } else {
-                            doc.is_dirty
-                        };
-                        // P4.1: published package versions are read-only.
-                        let title = if doc.read_only {
-                            format!("🔒 {}", doc.title)
-                        } else {
-                            doc.title.clone()
-                        };
-
-                        (doc.id, title, dirty)
-                    })
-                    .collect();
+                let tabs = self.tab_labels();
 
                 // Tabs are locked while the quit dialog is open.
                 let tabs_locked = self.documents.is_locked();
-                for (id, title, dirty) in tabs {
-                    let title = match usage.get(&id) {
-                        Some(count) => format!("{title} (used ×{count})"),
-                        None => title,
-                    };
-                    let label = if dirty { format!("{} *", title) } else { title };
+                for (id, label) in tabs {
                     ui.horizontal(|ui| {
                         if ui
                             .add_enabled(
@@ -6038,18 +6045,27 @@ impl PatchworkApp {
         {
             return false;
         }
+        // P3: the outgoing document stops running: every device, stream and
+        // connection its session opened is released before another
+        // document can run (see `end_document_session`).
+        self.end_document_session();
         // Save the current document's state. Read-only documents keep the
-        // graph they were loaded with (Stage 0 model invariant).
+        // graph they were loaded with (Stage 0 model invariant). The graph
+        // and its history are moved, not copied: node state is kept as is.
         {
+            let live = std::mem::replace(&mut self.graph, Graph::new());
+            let history = std::mem::replace(&mut self.undo_history, UndoHistory::new(50));
             let current = self.documents.active_mut();
-            current.store_graph(&self.graph);
-            current.selected_nodes = self.selected_nodes.clone();
-            current.pinned_nodes = self.pinned_nodes.clone();
+            if current.is_editable() {
+                current.graph = live;
+            }
+            current.selected_nodes = std::mem::take(&mut self.selected_nodes);
+            current.pinned_nodes = std::mem::take(&mut self.pinned_nodes);
             current.canvas_offset = self.canvas_offset;
             current.canvas_zoom = self.canvas_zoom;
             current.target_zoom = self.target_zoom;
             current.is_dirty = self.is_dirty && current.is_editable();
-            current.undo_history = self.undo_history.clone();
+            current.undo_history = history;
             let path = self.project_path.as_ref().map(std::path::PathBuf::from);
             if let Err(error) = current.set_path(path) {
                 crate::system_log::error(format!("Document location not changed: {error}"));
@@ -6061,17 +6077,22 @@ impl PatchworkApp {
         } else {
             self.documents.activate(document_id);
         }
-        // Restore the destination document's state.
+        // Restore the destination document's state (moved out of it; a
+        // read-only document keeps its authoritative copy).
         {
-            let next = self.documents.active();
-            self.graph = next.graph.clone();
-            self.selected_nodes = next.selected_nodes.clone();
-            self.pinned_nodes = next.pinned_nodes.clone();
+            let next = self.documents.active_mut();
+            self.graph = if next.is_editable() {
+                std::mem::replace(&mut next.graph, Graph::new())
+            } else {
+                next.graph.clone()
+            };
+            self.selected_nodes = std::mem::take(&mut next.selected_nodes);
+            self.pinned_nodes = std::mem::take(&mut next.pinned_nodes);
             self.canvas_offset = next.canvas_offset;
             self.canvas_zoom = next.canvas_zoom;
             self.target_zoom = next.target_zoom;
             self.is_dirty = next.is_dirty;
-            self.undo_history = next.undo_history.clone();
+            self.undo_history = std::mem::replace(&mut next.undo_history, UndoHistory::new(50));
             self.project_path = next
                 .path
                 .as_ref()
@@ -6089,6 +6110,89 @@ impl PatchworkApp {
         self.caches_dirty = true;
         true
     }
+    /// P3: the running document stops running. Every node (and every inner
+    /// node of its custom nodes) gives up what it holds (`on_removed`), and
+    /// every device manager closes everything opened during this session,
+    /// whichever node id opened it; the audio engine stops and is rebuilt
+    /// from the next document's own graph. The graph itself is kept as is.
+    pub(super) fn end_document_session(&mut self) {
+        let ids = self.graph.release_runtime();
+        for id in ids {
+            self.release_node_resources(id);
+            crate::node_errors::remove_for(id);
+        }
+        self.midi.release_all();
+        self.serial.release_all();
+        self.osc.release_all();
+        self.dmx.release_all();
+        self.artnet.release_all();
+        self.ob.release_all();
+        self.http.release_all();
+        if self.audio.is_running() {
+            self.audio.stop_output();
+        }
+        self.audio.node_params.clear();
+        self.audio.pending_connection_sync.clear();
+        self.audio.engine_needs_rebuild = true;
+        self.eq_curve_hashes.clear();
+        self.prev_play_intent = false;
+        self.document_session = self.document_session.wrapping_add(1);
+    }
+
+    /// P3: each tab's label: its file name (or "Untitled"), "(used ×N)" for
+    /// a custom node used in open documents, and " *" while it has unsaved
+    /// changes. A published package version is marked read-only.
+    pub(super) fn tab_labels(&mut self) -> Vec<(u64, String)> {
+        let active_id = self.documents.active().id;
+        // How often each open custom node is used in open documents.
+        let usage = self.documents.custom_node_usage(&self.graph);
+        let live_title = self.active_tab_title();
+        self.documents
+            .documents
+            .iter()
+            .map(|doc| {
+                let (dirty, title) = if doc.id == active_id {
+                    (self.is_dirty, live_title.clone())
+                } else {
+                    (doc.is_dirty, doc.title.clone())
+                };
+                // P4.1: published package versions are read-only.
+                let mut label = if doc.read_only {
+                    format!("🔒 {title}")
+                } else {
+                    title
+                };
+                if let Some(count) = usage.get(&doc.id) {
+                    label = format!("{label} (used ×{count})");
+                }
+                if dirty {
+                    label.push_str(" *");
+                }
+                (doc.id, label)
+            })
+            .collect()
+    }
+
+    /// The active tab's title from its live state: the saved file's name,
+    /// or "Untitled" before it is saved.
+    fn active_tab_title(&self) -> String {
+        let document = self.documents.active();
+        // A published package version is named after its package.
+        if document.read_only {
+            return document.title.clone();
+        }
+        let path = match document.kind {
+            crate::document::DocumentKind::Project => {
+                self.project_path.as_ref().map(std::path::PathBuf::from)
+            }
+            crate::document::DocumentKind::CustomNode => document.path.clone(),
+        };
+        path.as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Untitled".to_string())
+    }
+
     fn sync_active_document(&mut self) {
         let doc = self.documents.active_mut();
         // Graph and project information (read-only documents keep theirs)

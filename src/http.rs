@@ -27,6 +27,12 @@ pub struct HttpManager {
 }
 
 impl HttpManager {
+    /// P3: requests of a document that stopped running are dropped (their
+    /// answers would reach a node of another tab).
+    pub fn release_all(&mut self) {
+        self.pending.clear();
+    }
+
     pub fn new() -> Self {
         Self {
             pending: HashMap::new(),
