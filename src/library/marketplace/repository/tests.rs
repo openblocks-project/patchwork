@@ -792,6 +792,11 @@ fn the_repository_template_is_a_valid_empty_catalogue() {
     };
     let workflows = template.join(".github/workflows");
     assert_eq!(
+        listing(&template.join(".github/scripts")),
+        ["check_publish_approvals.py", "publish.sh", "push.sh"],
+        "every Publish script is reviewed here"
+    );
+    assert_eq!(
         listing(&workflows),
         ["publish.yml", "validate.yml"],
         "every catalogue workflow is reviewed here; the guard is not one of them"
@@ -918,19 +923,53 @@ fn the_repository_template_is_a_valid_empty_catalogue() {
                 assert!(has("  push:"), "{workflow}");
                 assert!(has("    if: github.ref == 'refs/heads/catalogue'"));
                 assert!(has("          BRANCH: catalogue"));
-                let pushes: Vec<&&str> = code.iter().filter(|l| l.contains("git push")).collect();
+                // The workflow itself pushes nothing: push.sh (the only
+                // step given the deploy key) makes the one push.
+                assert!(!has("git push"), "{workflow}");
+                assert!(has("bash .github/scripts/publish.sh"));
+                assert!(has("bash .github/scripts/push.sh"));
+                let push = std::fs::read_to_string(template.join(".github/scripts/push.sh"))
+                    .unwrap()
+                    .replace(
+                        "
+", "
+",
+                    );
+                let pushes: Vec<&str> = push
+                    .lines()
+                    .filter(|l| !l.trim_start().starts_with('#') && l.contains("git push"))
+                    .collect();
                 assert_eq!(
                     pushes,
-                    [&"          git push origin \"HEAD:refs/heads/${BRANCH}\""],
-                    "{workflow}"
+                    ["  git push \"$url\" \"HEAD:refs/heads/${BRANCH}\""],
+                    "push.sh"
                 );
             }
         }
+        // Publish runs the validator from publish.sh.
+        let script = (workflow == "publish.yml").then(|| {
+            std::fs::read_to_string(template.join(".github/scripts/publish.sh"))
+                .unwrap()
+                .replace(
+                    "
+", "
+",
+                )
+        });
+        let script_lines: Vec<&str> = script
+            .as_deref()
+            .map(|s| {
+                s.lines()
+                    .filter(|l| !l.trim_start().starts_with('#'))
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut calls = 0;
-        for line in code {
+        for line in code.into_iter().chain(script_lines) {
             let Some((_, after)) = line
                 .split_once(".exe catalogue ")
                 .or_else(|| line.split_once("\" catalogue "))
+                .or_else(|| line.split_once("\"$TOOL\" catalogue "))
             else {
                 continue;
             };

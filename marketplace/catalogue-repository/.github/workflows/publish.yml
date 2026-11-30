@@ -9,19 +9,29 @@
 # Security:
 # - Runs only for pushes to `catalogue` (after review and merge), never for
 #   pull requests, and writes only to `catalogue`.
-# - There is no manual trigger: GitHub offers manual runs only for workflows
-#   on the default branch. To retry, re-run the latest Publish run; it
-#   checks out the current `catalogue` tip.
+# - The deploy key (secret CATALOGUE_DEPLOY_KEY, environment `publish`) is
+#   available to ONE step only: the final push (.github/scripts/push.sh). It
+#   is never written to a git config, never present while the validator,
+#   its dependencies' build scripts or any action runs, and its temporary
+#   file is deleted when the step ends. Every checkout uses
+#   `persist-credentials: false`.
+# - Every action is pinned to a reviewed full commit hash. No Actions cache
+#   is restored or saved: the validator is always built from source.
+# - Before anything is generated, check_publish_approvals.py verifies with
+#   GitHub's API that every non-generated commit being published belongs to
+#   a merged pull request approved by a maintainer (MAINTAINER_IDS) other
+#   than its author, on the pull request's final head commit. It fails
+#   closed. This holds even if a ruleset is missing or misconfigured.
 # - The validator is built from vars.PATCHWORK_REPOSITORY at
 #   vars.PATCHWORK_COMMIT. Nothing in the catalogue is executed; packages are
-#   only read as JSON.
-# - Everything is validated again here (published history, artifacts that
-#   must rebuild to exactly their bytes, the whole catalogue).
-# - Pushing uses a deploy key (secret CATALOGUE_DEPLOY_KEY) that the branch
-#   rules allow to bypass pull requests. Secrets are never available to
-#   pull-request workflows. The job token is read-only.
-# - Runs are serialized; a push that lost a race fails and is retried by the
-#   next run or a re-run (both commands are idempotent).
+#   only read as JSON. Everything is validated again here (published
+#   history, artifacts that must rebuild to exactly their bytes, the whole
+#   catalogue), and push.sh refuses to push anything but generated files.
+# - The event's own commit is published (not the branch tip). If another
+#   merge landed meanwhile, the push is not a fast-forward and fails; that
+#   merge's own run publishes both (the commands are idempotent).
+# - There is no manual trigger: GitHub offers manual runs only for workflows
+#   on the default branch. To retry, re-run the latest Publish run.
 name: Publish
 
 on:
@@ -30,6 +40,8 @@ on:
 
 permissions:
   contents: read
+  # Read pull requests and reviews for the approval check.
+  pull-requests: read
 
 concurrency:
   group: publish
@@ -65,15 +77,8 @@ jobs:
             exit 1
           fi
 
-      - name: Check out the catalogue (with the deploy key)
-        uses: actions/checkout@v4
-        with:
-          path: catalogue
-          ref: ${{ github.ref }}
-          ssh-key: ${{ secrets.CATALOGUE_DEPLOY_KEY }}
-
       - name: Check out the validator (Patchwork at a reviewed commit)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ${{ vars.PATCHWORK_REPOSITORY }}
           ref: ${{ vars.PATCHWORK_COMMIT }}
@@ -81,63 +86,51 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: patchwork
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
       - name: Configure CMake compatibility
         shell: pwsh
         run: '"CMAKE_ARGS=-DCMAKE_POLICY_VERSION_MINIMUM=3.5" >> $env:GITHUB_ENV'
 
-      - name: Build the validator
+      - name: Build the validator (no credentials present)
         shell: bash
         run: cargo build --release --locked --manifest-path patchwork/Cargo.toml
 
-      - name: Validate, generate and push
+      - name: Check out the catalogue at the pushed commit (no credentials kept)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: catalogue
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check publication approvals
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_BEFORE: ${{ github.event.before }}
+          EVENT_AFTER: ${{ github.sha }}
+          EVENT_FORCED: ${{ github.event.forced }}
+          MAINTAINER_IDS: ${{ vars.MAINTAINER_IDS }}
+          BRANCH: catalogue
+        run: python catalogue/.github/scripts/check_publish_approvals.py
+
+      - name: Validate and generate (no credentials present)
         shell: bash
         env:
           BRANCH: catalogue
         run: |
           set -euo pipefail
-          tool="$PWD/patchwork/target/release/patchwork.exe"
-          repo=(--root . --repository "$GITHUB_REPOSITORY" --branch "$BRANCH")
+          export TOOL="$PWD/patchwork/target/release/patchwork.exe"
           cd catalogue
-          git config user.name "patchwork-catalogue[bot]"
-          git config user.email "patchwork-catalogue-bot@users.noreply.github.com"
+          bash .github/scripts/publish.sh
 
-          "$tool" catalogue validate "${repo[@]}"
-
-          # 1. Artifacts of new versions (existing ones must rebuild identically).
-          "$tool" catalogue publish-artifacts "${repo[@]}"
-          if [[ -n "$(git status --porcelain -- artifacts)" ]]; then
-            git add -- artifacts
-            git commit -m "Publish artifacts for ${GITHUB_SHA}"
-          fi
-
-          # Every generated artifact must be in that commit (nothing ignored
-          # or left untracked), or the index would pin a missing file.
-          if [[ -n "$(git status --porcelain --ignored -- artifacts)" ]]; then
-            git status --porcelain --ignored -- artifacts
-            echo "::error::artifacts not committed"; exit 1
-          fi
-
-          # 2. The index, with new versions pinned to the commit that holds
-          #    their artifacts (published versions keep their pins).
-          commit="$(git rev-parse HEAD)"
-          generated_at="$(git log -1 --format=%ct HEAD)"
-          "$tool" catalogue publish-index "${repo[@]}" \
-            --commit "$commit" --generated-at "$generated_at"
-          if [[ -n "$(git status --porcelain -- index.json)" ]]; then
-            git add -- index.json
-            git commit -m "Publish index for ${commit}"
-          fi
-
-          # Only what was generated may have changed.
-          if [[ -n "$(git status --porcelain --ignored)" ]]; then
-            git status --porcelain --ignored
-            echo "::error::unexpected changes"; exit 1
-          fi
-          git push origin "HEAD:refs/heads/${BRANCH}"
+      - name: Push (the only step with the deploy key)
+        shell: bash
+        env:
+          DEPLOY_KEY: ${{ secrets.CATALOGUE_DEPLOY_KEY }}
+          BASE_SHA: ${{ github.sha }}
+          BRANCH: catalogue
+        run: |
+          set -euo pipefail
+          cd catalogue
+          bash .github/scripts/push.sh

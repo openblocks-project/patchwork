@@ -13,7 +13,7 @@ Patchwork reads `main`.
 |---|---|---|---|---|
 | `submission-paths.yml` | `main` | pull requests targeting `catalogue` (`pull_request_target`; GitHub always takes it from the default branch) | `check`: read-only (`contents`, `pull-requests`); `report`: `statuses: write` only; no secrets | `check` builds the checker and runs `patchwork catalogue check-paths` on GitHub's changed-file list; `report` sets the **Submission paths** commit status on the pull request's head commit. Nothing from the pull request is checked out |
 | `validate.yml` | `catalogue` | pull requests targeting `catalogue` (`pull_request`) | read-only, no secrets | builds the validator and runs `patchwork catalogue check-pr` |
-| `publish.yml` | `catalogue` | pushes to `catalogue` | read-only + deploy key | `validate`, `publish-artifacts` (commit), `publish-index` (commit), push to `catalogue` |
+| `publish.yml` | `catalogue` | pushes to `catalogue` | read-only (`contents`, `pull-requests`); the deploy key only in its final push step | builds the validator, checks approvals (`.github/scripts/check_publish_approvals.py`), then `.github/scripts/publish.sh` (`validate`, `publish-artifacts` (commit), `publish-index` (commit)), then `.github/scripts/push.sh` pushes to `catalogue` |
 
 The application's own workflows never run for the catalogue. Pull-request
 workflows come from the merge result, and push workflows from the pushed
@@ -79,8 +79,33 @@ Publication makes two commits on `catalogue`:
    artifacts commit
    (`https://raw.githubusercontent.com/<owner>/<repo>/<commit>/artifacts/…`).
 
-Published versions keep their original pins. `generated_at` is that
-commit's time and never decreases. Patchwork rejects an index that rewrites
+Published versions keep their original pins. `generated_at` is the time
+of the last commit that changed catalogue content (never of Publish's own
+commits, so a run that finds nothing new changes nothing) and never
+decreases.
+
+Publish's safeguards:
+- **Approval gate.** Before generating anything, Publish asks GitHub's API
+  about every commit it would publish. Commits that change only
+  `artifacts/` or `index.json` (Publish's own) are regenerated and
+  re-validated. Every other commit must belong to a pull request merged
+  into `catalogue` that a maintainer (`MAINTAINER_IDS`) other than its
+  author approved on the pull request's final head commit. A direct push, a
+  forced push, a self-approved or unreviewed pull request, or a change
+  pushed after the approval stops Publish before anything is generated or
+  pushed. The gate fails closed on any API error.
+- **The deploy key is only in the push step.** The validator (and its
+  dependencies' build scripts) are built, the catalogue is checked out
+  (`persist-credentials: false`), approvals are checked and everything is
+  generated before the key exists. `push.sh` writes the key to a private
+  temporary file for one `git push` (GitHub's host key pinned) and deletes
+  it; it pushes only `artifacts/` and `index.json`, and nothing at all when
+  there is nothing new.
+- **Pinned and uncached.** Every action is pinned to a full commit hash.
+  Publish and the guard use no Actions cache.
+- **The pushed commit is published**, not the branch tip. If another merge
+  landed meanwhile, the push fails (not a fast-forward) and that merge's
+  own run publishes both. Patchwork rejects an index that rewrites
 a published version or goes backwards.
 
 ## Setup (repository administrators)
@@ -94,8 +119,9 @@ application. Steps 1–3 come **before** the key exists.
      with **no** deploy-key bypass;
    - tags: restrict creation, updates and deletion, with administrators as
      the only bypass, which protects `catalogue-validator-*`;
-   - optionally: restrict creating branches other than `catalogue`, with
-     administrators as the only bypass.
+   - restrict creating branches other than `catalogue`, with
+     administrators as the only bypass (the deploy key can write to the
+     whole repository: it must not be able to create branches).
 2. **Secrets and tokens:**
    - no repository-level secrets: `pull_request_target` workflows run with
      access to them. Keep secrets in environments limited to their
@@ -131,10 +157,16 @@ application. Steps 1–3 come **before** the key exists.
    Deployment stays blocked until then.
 8. **Ruleset for `catalogue`:**
    - require a pull request, with at least 1 approval, review from Code
-     Owners, and dismissal of stale approvals on new commits;
+     Owners, dismissal of stale approvals on new commits, and **approval of
+     the most recent reviewable push** (so a change pushed to a pull
+     request after its approval, including to a maintainer's pull request
+     by someone else, needs a new approval);
    - required checks **Submission paths** (the commit status) and
-     **Validate submission**, with source GitHub Actions and branches up to
-     date. They appear in the list after they have run once;
+     **Validate submission**, each with source **GitHub Actions** (the
+     guard posts its status with the workflow token, as GitHub Actions; a
+     status posted by a person with write access does not satisfy it),
+     and branches up to date. They appear in the list after they have run
+     once;
    - block force pushes and deletions;
    - **bypass list:** the deploy key only (the Publish workflow's two
      commits). No standing bypass for maintainers.

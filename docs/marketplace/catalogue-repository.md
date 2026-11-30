@@ -133,7 +133,14 @@ bytes, because its artifact file stays.
 
 ## Publication
 
-On `catalogue` after merge (`publish.yml`, on pushes to `catalogue` only):
+On `catalogue` after merge (`publish.yml`, on pushes to `catalogue` only).
+The validator is built first, with no credentials present; the deploy key
+exists only in the final push step:
+0. **approval gate** (`.github/scripts/check_publish_approvals.py`): every
+   non-generated commit being published must belong to a pull request
+   merged into `catalogue` and approved, on its final head commit, by a
+   maintainer other than its author. Forced pushes, direct pushes and
+   unapproved changes stop Publish (fails closed);
 1. validate;
 2. `publish-artifacts`: write the artifacts of new versions; any existing
    artifact must rebuild to exactly its bytes;
@@ -142,10 +149,13 @@ On `catalogue` after merge (`publish.yml`, on pushes to `catalogue` only):
    - new versions (and their previews) are pinned to that commit, which
      contains them;
    - published versions keep their pins;
-   - `generated_at` never decreases;
+   - `generated_at` is the time of the last commit that changed catalogue
+     content (not Publish's own commits, so a re-run publishes nothing) and
+     never decreases;
    - the result must pass `parse_catalogue` and `check_refresh` against the
      previous index;
-5. commit and push to `catalogue` with the deploy key.
+5. commit, and push (`.github/scripts/push.sh`, the only step given the
+   deploy key) only `artifacts/` and `index.json` to `catalogue`.
 
 Pushes made with the deploy key start the workflow again. That run finds
 nothing new, because both commands are idempotent. Download URLs are
@@ -235,4 +245,17 @@ request into `catalogue` from a fork owned by a second account:
    `validate.yml`.
 8. **Publish:** a merge publishes from `catalogue` only, pins download URLs
    to the artifacts commit, and starts no application workflow. The deploy
-   key cannot push to `main` or create tags.
+   key cannot push to `main` or create tags. Publish's own push starts one
+   more run, which finds nothing new and pushes nothing.
+
+Also confirm before relying on Publish:
+- an admin's direct commit to `catalogue` (made with a ruleset bypass) is
+  refused by the approval gate, and nothing is published;
+- a pull request approved and then changed is not mergeable (most recent
+  push approval) and, if merged anyway by a bypass, is refused by the gate.
+
+Offline simulations of the publish path run locally without GitHub:
+`marketplace/tests/simulate_publish.sh` (rulesets emulated by a pre-receive
+hook; the real `publish.sh` and `push.sh`) and the approval gate's tests
+(`marketplace/tests/test_check_publish_approvals.py`, also run by
+`cargo test`).

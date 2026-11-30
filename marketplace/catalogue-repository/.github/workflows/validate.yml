@@ -18,6 +18,7 @@
 #   workflow validates everything again after merge.
 # - Pull-request values reach the script through environment variables only
 #   (never interpolated into the script).
+# - Every action is pinned to a reviewed full commit hash.
 name: Validate
 
 on:
@@ -61,7 +62,7 @@ jobs:
           fi
 
       - name: Check out the pull request (merge result)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: head
           fetch-depth: 2
@@ -72,7 +73,7 @@ jobs:
         run: git -C head worktree add --detach ../base HEAD^1
 
       - name: Check out the validator (Patchwork at a reviewed commit)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ${{ vars.PATCHWORK_REPOSITORY }}
           ref: ${{ vars.PATCHWORK_COMMIT }}
@@ -80,10 +81,10 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Cache Rust dependencies (this pull request's own cache scope)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: patchwork
 
