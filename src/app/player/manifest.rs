@@ -324,7 +324,7 @@ pub fn manifest_present(export_dir: &Path) -> bool {
 /// This computer's Patchwork data folder (`~/.patchwork`: trust records,
 /// Library, keys), as `TrustStore::default_location` finds it.
 pub fn trust_dir() -> Option<PathBuf> {
-    dirs::home_dir()
+    crate::home::home_dir()
         .filter(|home| !home.as_os_str().is_empty())
         .map(|home| home.join(".patchwork"))
 }

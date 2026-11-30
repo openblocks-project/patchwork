@@ -23,6 +23,13 @@ use crate::library::trust::content::{ContentKind, ContentState};
 /// The trust policy for the editor's graphs (`~/.patchwork/trust`), or
 /// "unconfigured" (everything blocked) without a home folder.
 pub(super) fn editor_trust_policy() -> TrustPolicy {
+    // A test with its own home folder gets its own permission store.
+    #[cfg(test)]
+    if crate::home::has_test_home() {
+        return TrustStore::default_location()
+            .map(TrustPolicy::Store)
+            .unwrap_or(TrustPolicy::Unconfigured);
+    }
     static POLICY: std::sync::OnceLock<TrustPolicy> = std::sync::OnceLock::new();
     POLICY
         .get_or_init(|| match TrustStore::default_location() {

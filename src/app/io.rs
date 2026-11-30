@@ -791,7 +791,7 @@ pub(super) fn read_project_file(dir: &Path) -> Result<ProjectFile, String> {
 }
 
 fn session_path() -> std::path::PathBuf {
-    let dir = dirs::home_dir()
+    let dir = crate::home::home_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join(".patchwork");
     let _ = std::fs::create_dir_all(&dir);
@@ -803,7 +803,7 @@ fn session_path() -> std::path::PathBuf {
 /// along when a user zips/shares/posts their project. (`.env`-style: belongs
 /// to the user, not the artifact.)
 fn user_keys_path() -> std::path::PathBuf {
-    let dir = dirs::home_dir()
+    let dir = crate::home::home_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join(".patchwork");
     let _ = std::fs::create_dir_all(&dir);

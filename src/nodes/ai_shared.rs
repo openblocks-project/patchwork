@@ -250,7 +250,7 @@ thread_local! {
 }
 
 /// `~/.patchwork/ai_configs/` (created if missing). `None` only when
-/// `dirs::home_dir()` returns `None` (shouldn't happen on supported OSes).
+/// `crate::home::home_dir()` returns `None` (shouldn't happen on supported OSes).
 pub fn ai_configs_dir() -> Option<PathBuf> {
     // P4.3.2E2: the stored AI service configurations hold the user's keys;
     // every read, write, listing and deletion goes through here.
@@ -260,7 +260,9 @@ pub fn ai_configs_dir() -> Option<PathBuf> {
         std::fs::create_dir_all(&dir).ok()?;
         return Some(dir);
     }
-    let dir = dirs::home_dir()?.join(".patchwork").join("ai_configs");
+    let dir = crate::home::home_dir()?
+        .join(".patchwork")
+        .join("ai_configs");
     std::fs::create_dir_all(&dir).ok()?;
     Some(dir)
 }

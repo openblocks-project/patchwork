@@ -82,7 +82,7 @@ pub struct TrustEntry {
 }
 
 fn store_path() -> PathBuf {
-    let dir = dirs::home_dir()
+    let dir = crate::home::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".patchwork");
     let _ = std::fs::create_dir_all(&dir);

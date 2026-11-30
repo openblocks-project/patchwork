@@ -28,6 +28,11 @@ test = false
 # unchanged. Started from a terminal, the GUI editor still prints there
 # (see `app::launch::attach_parent_console`).
 windows-gui-editor = []
+# Acceptance testing only (never for release builds): the editor and
+# Player use PATCHWORK_QA_HOME instead of the home folder for ~/.patchwork
+# (settings, Library, permission records, caches), so a tester's own data
+# is never touched. See src/home.rs.
+qa-isolated-home = []
 
 [dependencies]
 #eframe = { version = "0.31.0", features = ["wgpu"] }

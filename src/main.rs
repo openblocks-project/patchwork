@@ -17,6 +17,7 @@ mod gpu_mesh;
 mod graph;
 mod hardware;
 mod hid;
+mod home;
 mod http;
 pub mod icons;
 mod library;

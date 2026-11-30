@@ -46,7 +46,7 @@ pub fn library_root_for_home(home: Option<PathBuf>) -> Result<PathBuf, String> {
 
 /// `~/.patchwork/library` for the current user.
 pub fn library_root() -> Result<PathBuf, String> {
-    library_root_for_home(dirs::home_dir())
+    library_root_for_home(crate::home::home_dir())
 }
 
 /// Folder holding the Library's `.pwnode` files (no filesystem access).

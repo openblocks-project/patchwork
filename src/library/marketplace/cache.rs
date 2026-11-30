@@ -54,7 +54,7 @@ pub fn cache_path(dir: &Path, location: &CatalogueLocation) -> PathBuf {
 
 /// `~/.patchwork/marketplace`.
 pub fn default_cache_dir() -> Result<PathBuf, String> {
-    dirs::home_dir()
+    crate::home::home_dir()
         .map(|home| home.join(".patchwork").join("marketplace"))
         .ok_or_else(|| "Cannot locate your home directory for the marketplace cache.".to_string())
 }

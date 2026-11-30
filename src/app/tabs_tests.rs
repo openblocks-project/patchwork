@@ -365,3 +365,152 @@ fn project_nodes_are_the_project_folders_custom_nodes() {
     found.sort();
     assert_eq!(found, vec!["a.pwnode", "b.pwnode"]);
 }
+
+/// A frame that returns the values the canvas would show.
+fn frame_values(
+    app: &mut PatchworkApp,
+) -> std::collections::HashMap<(NodeId, usize), crate::graph::PortValue> {
+    thread_local! {
+        static CTX2: egui::Context = egui::Context::default();
+    }
+    let ctx = CTX2.with(|c| c.clone());
+    let mut out = Default::default();
+    let _ = ctx.run(Default::default(), |ctx| {
+        let rights = app.document_rights();
+        let _entered = rights.enter();
+        out = app.run_graph_frame(ctx);
+    });
+    out
+}
+
+// P2: a device/network input node inside a custom node is polled by the
+// editor like any other node (here OSC over real UDP) and its value flows
+// out of the instance.
+#[test]
+fn an_input_device_node_inside_a_custom_node_receives_and_outputs() {
+    let dir = Dir::new("osc_inside");
+    let port = free_udp_port();
+    let mut def = Graph::new();
+    let osc: NodeType = serde_json::from_value(serde_json::json!({
+        "OscIn": { "port": port, "address_filter": "", "listening": true, "arg_count": 1 }
+    }))
+    .unwrap();
+    let osc_id = def.add_node(osc, [0.0, 0.0]);
+    let out = def.add_node(
+        NodeType::CustomOutput {
+            name: "Value".into(),
+            kind: PortKind::Number,
+        },
+        [200.0, 0.0],
+    );
+    def.add_connection(osc_id, 0, out, 0);
+    let path = dir.join("osc.pwnode");
+    save_definition(&def, &path, "osc");
+    // This test's own permission records: the custom node is allowed there
+    // (as when its author saved it), never in the tester's own profile.
+    let home = crate::home::TestHome::new("osc_inside");
+    let store = crate::library::trust::TrustStore::default_location().unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let digest = crate::library::trust::content::custom_node_digest(&text).unwrap();
+    store
+        .content_ledger()
+        .decide_file(
+            crate::library::trust::content::ContentKind::CustomNode,
+            &path,
+            &digest,
+            true,
+        )
+        .unwrap();
+
+    let mut app = PatchworkApp::new_for_test();
+    let inst = app.graph.add_node(instance_of(&path), [0.0, 0.0]);
+    frame_values(&mut app);
+    assert_eq!(
+        app.osc.open_count(),
+        1,
+        "the inner node opened its port ({:?}; loaded: {})",
+        crate::node_errors::get(inst).map(|e| e.message),
+        app.graph.custom_details(inst).is_some()
+    );
+    send_osc(port, 7.0);
+    std::thread::sleep(Duration::from_millis(150));
+    let values = frame_values(&mut app);
+    assert!(
+        matches!(values.get(&(inst, 0)), Some(crate::graph::PortValue::Float(v)) if *v == 7.0),
+        "{:?}",
+        values.get(&(inst, 0))
+    );
+    // Deleting the instance releases the inner node's port.
+    app.graph.remove_node(inst);
+    frame_values(&mut app);
+    assert_eq!(app.osc.open_count(), 0);
+    assert!(port_is_free(port));
+}
+
+// P2: audio nodes inside a custom node are part of the graph the audio
+// engine is built from, wired to the audio nodes outside.
+#[test]
+fn audio_nodes_inside_a_custom_node_are_wired_for_the_audio_engine() {
+    let dir = Dir::new("audio_inside");
+    let catalog = |label: &str| {
+        (crate::nodes::catalog()
+            .into_iter()
+            .find(|e| e.label == label)
+            .unwrap()
+            .factory)()
+    };
+    let mut def = Graph::new();
+    let input = def.add_node(
+        NodeType::CustomInput {
+            name: "In".into(),
+            kind: PortKind::Audio,
+        },
+        [0.0, 0.0],
+    );
+    let gain = def.add_node(catalog("Gain"), [200.0, 0.0]);
+    let output = def.add_node(
+        NodeType::CustomOutput {
+            name: "Out".into(),
+            kind: PortKind::Audio,
+        },
+        [400.0, 0.0],
+    );
+    def.add_connection(input, 0, gain, 0);
+    def.add_connection(gain, 0, output, 0);
+    let path = dir.join("gain.pwnode");
+    save_definition(&def, &path, "gain");
+
+    let mut graph = Graph::new();
+    let synth = graph.add_node(catalog("Synth"), [0.0, 0.0]);
+    let inst = graph.add_node(instance_of(&path), [200.0, 0.0]);
+    let speaker = graph.add_node(catalog("Speaker"), [400.0, 0.0]);
+    graph.add_connection(synth, 0, inst, 0);
+    graph.add_connection(inst, 0, speaker, 0);
+    graph.expand_custom_nodes();
+    let inner_gain = *graph
+        .nodes
+        .iter()
+        .find(|(_, n)| matches!(n.node_type, NodeType::AudioGain { .. }))
+        .map(|(id, _)| id)
+        .expect("the inner Gain is in the graph the engine sees");
+    assert!(
+        graph
+            .connections
+            .iter()
+            .any(|c| c.from_node == synth && c.to_node == inner_gain)
+    );
+    assert!(
+        graph
+            .connections
+            .iter()
+            .any(|c| c.from_node == inner_gain && c.to_node == speaker)
+    );
+    // An audio processor is created for it like for any Gain.
+    let mut audio = crate::audio::AudioManager::new();
+    assert!(
+        audio
+            .create_processor_for_node(&graph.nodes[&inner_gain].node_type, inner_gain)
+            .is_some()
+    );
+    graph.collapse_custom_nodes();
+}

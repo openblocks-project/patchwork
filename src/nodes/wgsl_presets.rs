@@ -110,7 +110,7 @@ const BUNDLED_PRESETS: &[(&str, &str)] = &[
 /// Patchwork restart to pick up new ones). User-added presets append to the
 /// bundled list; bundled names win on collision.
 fn user_presets_dir() -> Option<std::path::PathBuf> {
-    dirs::home_dir().map(|h| h.join(".patchwork").join("presets").join("wgsl"))
+    crate::home::home_dir().map(|h| h.join(".patchwork").join("presets").join("wgsl"))
 }
 
 /// Lazily-built preset list. Bundled first (always available), then any

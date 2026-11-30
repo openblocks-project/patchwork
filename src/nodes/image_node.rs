@@ -52,7 +52,9 @@ fn sniff_ext(bytes: &[u8]) -> &'static str {
 
 /// Resolve `~/.patchwork/image_cache/` (creating it if missing).
 fn cache_dir() -> Option<std::path::PathBuf> {
-    let dir = dirs::home_dir()?.join(".patchwork").join("image_cache");
+    let dir = crate::home::home_dir()?
+        .join(".patchwork")
+        .join("image_cache");
     std::fs::create_dir_all(&dir).ok()?;
     Some(dir)
 }

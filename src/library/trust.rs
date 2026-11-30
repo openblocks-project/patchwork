@@ -710,7 +710,7 @@ impl TrustStore {
 
     /// `~/.patchwork/trust/packages.json`.
     pub fn default_location() -> Result<Self, String> {
-        dirs::home_dir()
+        crate::home::home_dir()
             .filter(|home| !home.as_os_str().is_empty())
             .map(|home| Self::at(home.join(".patchwork").join(TRUST_DIR).join(TRUST_FILE)))
             .ok_or_else(|| "Cannot locate your home directory for the trust store.".to_string())

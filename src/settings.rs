@@ -148,7 +148,11 @@ impl Default for Settings {
 
 impl Settings {
     pub fn path() -> Option<PathBuf> {
-        Some(dirs::home_dir()?.join(".patchwork").join("settings.json"))
+        Some(
+            crate::home::home_dir()?
+                .join(".patchwork")
+                .join("settings.json"),
+        )
     }
 
     /// Load from disk, falling back to defaults on any error (missing
