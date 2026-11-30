@@ -34,6 +34,9 @@
 #   key lives only in the `publish` environment.
 # - The checker is Patchwork's `catalogue check-paths`, built from
 #   vars.PATCHWORK_REPOSITORY at vars.PATCHWORK_COMMIT.
+# - Every action is pinned to a reviewed full commit hash, and no Actions
+#   cache is restored: the checker that decides the required status is
+#   always built from source.
 # - Fails closed: an API error, a missing page, a count that does not add
 #   up, a pull request that changed during the check, or a target other
 #   than `catalogue` is a failure.
@@ -82,7 +85,7 @@ jobs:
           fi
 
       - name: Check out the checker (Patchwork at a reviewed commit)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ${{ vars.PATCHWORK_REPOSITORY }}
           ref: ${{ vars.PATCHWORK_COMMIT }}
@@ -90,13 +93,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Rust dependencies (restore only)
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: patchwork
-          save-if: false
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
       - name: Configure CMake compatibility
         shell: pwsh
