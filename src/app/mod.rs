@@ -3091,10 +3091,11 @@ impl PatchworkApp {
             // Read-only tab, or editing paused while quitting (R3).
             let read_only_doc = !self.active_is_editable();
             // P4.2 Stage 2: a packaged instance opens its resolved entry.
-            let custom_node_file = match &node.node_type {
-                NodeType::CustomNodeInstance { .. } => self.graph.custom_instance_source(node_id),
-                _ => None,
-            };
+            // (The node is out of the graph while it is drawn: look it up
+            // from the node itself, or double-click never found its file.)
+            let custom_node_file = self
+                .graph
+                .custom_instance_source_of(node_id, &node.node_type);
             let mut win = egui::Window::new(title_rt)
                 .id(egui::Id::new((
                     "node",

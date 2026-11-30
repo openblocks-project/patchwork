@@ -4652,8 +4652,13 @@ impl Graph {
     /// package entry for a resolved packaged instance, otherwise `file`.
     /// Used to open the node for viewing or editing.
     pub fn custom_instance_source(&self, id: NodeId) -> Option<String> {
-        let NodeType::CustomNodeInstance { file, package, .. } = &self.nodes.get(&id)?.node_type
-        else {
+        self.custom_instance_source_of(id, &self.nodes.get(&id)?.node_type)
+    }
+
+    /// [`Self::custom_instance_source`] for a node held outside the graph
+    /// (the canvas takes each node out of the graph while drawing it).
+    pub fn custom_instance_source_of(&self, id: NodeId, node_type: &NodeType) -> Option<String> {
+        let NodeType::CustomNodeInstance { file, package, .. } = node_type else {
             return None;
         };
         if let Some(cached) = self.custom_package_paths.get(&id) {
