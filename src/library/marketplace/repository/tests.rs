@@ -937,11 +937,13 @@ fn the_repository_template_is_a_valid_empty_catalogue() {
                     );
                 let pushes: Vec<&str> = push
                     .lines()
-                    .filter(|l| !l.trim_start().starts_with('#') && l.contains("git push"))
+                    .filter(|l| !l.trim_start().starts_with('#') && l.contains(" push \"$url\""))
                     .collect();
                 assert_eq!(
                     pushes,
-                    ["  git push \"$url\" \"HEAD:refs/heads/${BRANCH}\""],
+                    [
+                        "  git -c core.hooksPath=/dev/null push \"$url\" \"${tip}:refs/heads/${BRANCH}\""
+                    ],
                     "push.sh"
                 );
             }

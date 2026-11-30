@@ -13,7 +13,7 @@ Patchwork reads `main`.
 |---|---|---|---|---|
 | `submission-paths.yml` | `main` | pull requests targeting `catalogue` (`pull_request_target`; GitHub always takes it from the default branch) | `check`: read-only (`contents`, `pull-requests`); `report`: `statuses: write` only; no secrets | `check` builds the checker and runs `patchwork catalogue check-paths` on GitHub's changed-file list; `report` sets the **Submission paths** commit status on the pull request's head commit. Nothing from the pull request is checked out |
 | `validate.yml` | `catalogue` | pull requests targeting `catalogue` (`pull_request`) | read-only, no secrets | builds the validator and runs `patchwork catalogue check-pr` |
-| `publish.yml` | `catalogue` | pushes to `catalogue` | read-only (`contents`, `pull-requests`); the deploy key only in its final push step | builds the validator, checks approvals (`.github/scripts/check_publish_approvals.py`), then `.github/scripts/publish.sh` (`validate`, `publish-artifacts` (commit), `publish-index` (commit)), then `.github/scripts/push.sh` pushes to `catalogue` |
+| `publish.yml` | `catalogue` | pushes to `catalogue` | job `generate`: read-only (`contents`, `pull-requests`), no secrets; job `push`: `contents: read`, environment `publish` with the deploy key | `generate`: approval gate (`.github/scripts/check_publish_approvals.py`), build the validator, `.github/scripts/publish.sh` (`validate`, `publish-artifacts` (commit), `publish-index` (commit)), hand over a git bundle; `push` (fresh runner): `.github/scripts/push.sh` verifies the bundle and pushes it to `catalogue` |
 
 The application's own workflows never run for the catalogue. Pull-request
 workflows come from the merge result, and push workflows from the pushed
@@ -85,22 +85,31 @@ commits, so a run that finds nothing new changes nothing) and never
 decreases.
 
 Publish's safeguards:
-- **Approval gate.** Before generating anything, Publish asks GitHub's API
-  about every commit it would publish. Commits that change only
-  `artifacts/` or `index.json` (Publish's own) are regenerated and
-  re-validated. Every other commit must belong to a pull request merged
-  into `catalogue` that a maintainer (`MAINTAINER_IDS`) other than its
-  author approved on the pull request's final head commit. A direct push, a
-  forced push, a self-approved or unreviewed pull request, or a change
-  pushed after the approval stops Publish before anything is generated or
-  pushed. The gate fails closed on any API error.
-- **The deploy key is only in the push step.** The validator (and its
-  dependencies' build scripts) are built, the catalogue is checked out
-  (`persist-credentials: false`), approvals are checked and everything is
-  generated before the key exists. `push.sh` writes the key to a private
-  temporary file for one `git push` (GitHub's host key pinned) and deletes
-  it; it pushes only `artifacts/` and `index.json`, and nothing at all when
-  there is nothing new.
+- **Two jobs; the key never shares a machine with a build.** Job
+  `generate` has no secrets: it runs the approval gate, builds the
+  validator, generates the commits and hands them over as a git bundle.
+  Job `push` (environment `publish`) runs on a fresh runner that builds
+  and runs nothing but GitHub's own pinned checkout and download-artifact
+  and `push.sh`. `push.sh` verifies the bundle (1-2 linear commits on
+  exactly the pushed commit, only `index.json` and `artifacts/`, regular
+  files, no renames or deletions) before it writes the key to a private
+  temporary file for one `git push` (GitHub's host key pinned, git hooks
+  disabled) and deletes it.
+- **Approval gate.** Before anything is built, the gate checks where
+  everything in the catalogue came from, along its whole first-parent
+  history (so content that landed in an earlier, refused or cancelled
+  run is checked again every time). Every path except the generated ones
+  must have been last added, changed or deleted by the bootstrap commit or
+  by the merge commit of a pull request merged into `catalogue` and
+  approved, on its final commit, by a maintainer (`MAINTAINER_IDS`) who
+  did not write or commit any of it. A merged pull request may not change
+  generated files. Forced pushes, shallow clones and API errors fail
+  closed. Merge or squash pull requests (rebase merges are refused).
+- **What the gate cannot do.** Publish runs this workflow and the gate
+  from the pushed commit, so an unreviewed commit that reached `catalogue`
+  could change them. The `catalogue` ruleset (pull request, Code Owner
+  review, required checks, no bypass but the deploy key) and the
+  `publish` environment's required reviewers are what prevent that.
 - **Pinned and uncached.** Every action is pinned to a full commit hash.
   Publish and the guard use no Actions cache.
 - **The pushed commit is published**, not the branch tip. If another merge

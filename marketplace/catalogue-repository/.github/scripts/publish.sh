@@ -1,15 +1,27 @@
 #!/usr/bin/env bash
-# Publish step 1: validate the catalogue and generate what Publish commits.
-# Runs in the catalogue checkout, WITHOUT any credentials (the deploy key is
-# only given to push.sh). Makes at most two local commits:
+# Publish, job 1 ("generate", no secrets): validate the catalogue and
+# generate what Publish commits. Runs in a FULL clone of the catalogue at
+# the pushed commit, after the approval gate. Makes at most two local
+# commits:
 #   1. the artifacts of new versions (existing ones must rebuild to exactly
 #      their bytes);
 #   2. index.json, with every new version pinned to the artifacts commit.
+# With BUNDLE set, writes those commits to a git bundle (on branch
+# `publish`) for the push job, or no file when there is nothing new.
 #
-# Environment: TOOL (the Patchwork validator), BRANCH, GITHUB_REPOSITORY.
+# Environment: TOOL (the Patchwork validator), BRANCH, GITHUB_REPOSITORY,
+# optional BUNDLE.
 set -euo pipefail
 : "${TOOL:?the validator path}" "${BRANCH:?the catalogue branch}" "${GITHUB_REPOSITORY:?owner/repo}"
 
+# generated_at below needs the real history (in a shallow clone the newest
+# commit looks like a root that changed everything).
+if [[ "$(git rev-parse --is-shallow-repository)" != "false" ]]; then
+  echo "::error::the catalogue clone is shallow; check it out with fetch-depth: 0"
+  exit 1
+fi
+
+base="$(git rev-parse HEAD)"
 repo=(--root . --repository "$GITHUB_REPOSITORY" --branch "$BRANCH")
 git config user.name "patchwork-catalogue[bot]"
 git config user.email "patchwork-catalogue-bot@users.noreply.github.com"
@@ -41,7 +53,8 @@ commit="$(git rev-parse HEAD)"
 # nothing.
 generated_at="$(git log -1 --format=%ct HEAD -- . ':(exclude)index.json' ':(exclude)artifacts')"
 if [[ -z "$generated_at" ]]; then
-  generated_at="$(git log -1 --format=%ct HEAD)"
+  echo "::error::no catalogue content commit found"
+  exit 1
 fi
 "$TOOL" catalogue publish-index "${repo[@]}" --commit "$commit" --generated-at "$generated_at"
 if [[ -n "$(git status --porcelain -- index.json)" ]]; then
@@ -56,3 +69,14 @@ if [[ -n "$(git status --porcelain --ignored)" ]]; then
   exit 1
 fi
 "$TOOL" catalogue validate "${repo[@]}"
+
+if [[ -n "${BUNDLE:-}" ]]; then
+  rm -f "$BUNDLE"
+  if [[ "$(git rev-parse HEAD)" != "$base" ]]; then
+    git branch -f publish HEAD
+    git bundle create "$BUNDLE" "refs/heads/publish" "^${base}"
+    echo "Bundle written: $(git rev-list --count "${base}..HEAD") commit(s)."
+  else
+    echo "Nothing new to publish."
+  fi
+fi

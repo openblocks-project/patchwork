@@ -133,14 +133,20 @@ bytes, because its artifact file stays.
 
 ## Publication
 
-On `catalogue` after merge (`publish.yml`, on pushes to `catalogue` only).
-The validator is built first, with no credentials present; the deploy key
-exists only in the final push step:
-0. **approval gate** (`.github/scripts/check_publish_approvals.py`): every
-   non-generated commit being published must belong to a pull request
-   merged into `catalogue` and approved, on its final head commit, by a
-   maintainer other than its author. Forced pushes, direct pushes and
-   unapproved changes stop Publish (fails closed);
+On `catalogue` after merge (`publish.yml`, on pushes to `catalogue` only),
+in two jobs. Job `generate` (no secrets, full history) runs steps 0-4 and
+hands its commits over as a git bundle; job `push` (environment `publish`,
+a fresh runner that builds and runs nothing else) verifies the bundle and
+runs step 5 with the deploy key:
+0. **approval gate** (`.github/scripts/check_publish_approvals.py`), before
+   anything is built: every path except `artifacts/` and `index.json` that
+   has ever existed on `catalogue`'s first-parent history must have been
+   last changed by the bootstrap commit or by the merge commit of a pull
+   request merged into `catalogue` and approved, on its final commit, by a
+   maintainer who did not write or commit it. Content from an earlier
+   refused or cancelled run is therefore checked again every time. A merged
+   pull request may not change generated files. Forced pushes, shallow
+   clones and API errors fail closed;
 1. validate;
 2. `publish-artifacts`: write the artifacts of new versions; any existing
    artifact must rebuild to exactly its bytes;
@@ -154,8 +160,15 @@ exists only in the final push step:
      never decreases;
    - the result must pass `parse_catalogue` and `check_refresh` against the
      previous index;
-5. commit, and push (`.github/scripts/push.sh`, the only step given the
-   deploy key) only `artifacts/` and `index.json` to `catalogue`.
+5. push (`.github/scripts/push.sh`, the only code given the deploy key):
+   after checking that the bundle holds 1-2 linear commits on exactly the
+   pushed commit that only add or update regular files under `artifacts/`
+   or `index.json`, with git hooks disabled and GitHub's host key pinned.
+
+The gate is a second line of defence. Publish runs the workflow and the
+gate from the pushed commit, so a commit that reached `catalogue` without
+review could change them; the `catalogue` ruleset and the `publish`
+environment's required reviewers are what prevent that.
 
 Pushes made with the deploy key start the workflow again. That run finds
 nothing new, because both commands are idempotent. Download URLs are
@@ -249,13 +262,22 @@ request into `catalogue` from a fork owned by a second account:
    more run, which finds nothing new and pushes nothing.
 
 Also confirm before relying on Publish:
-- an admin's direct commit to `catalogue` (made with a ruleset bypass) is
-  refused by the approval gate, and nothing is published;
+- an unreviewed commit on `catalogue` (made only for this test, with a
+  temporary bypass) is refused by the approval gate, and stays refused
+  when a later approved pull request is merged, until an approved pull
+  request removes it;
 - a pull request approved and then changed is not mergeable (most recent
-  push approval) and, if merged anyway by a bypass, is refused by the gate.
+  push approval);
+- `GET /repos/<owner>/<repo>/pulls?state=closed&base=catalogue` lists the
+  merged test pull request with its `merge_commit_sha`, which the gate
+  relies on.
 
-Offline simulations of the publish path run locally without GitHub:
-`marketplace/tests/simulate_publish.sh` (rulesets emulated by a pre-receive
-hook; the real `publish.sh` and `push.sh`) and the approval gate's tests
-(`marketplace/tests/test_check_publish_approvals.py`, also run by
-`cargo test`).
+Offline simulations run locally without GitHub:
+- `marketplace/tests/simulate_publish.sh`: the two Publish jobs (the real
+  `publish.sh` in a full clone, the real `push.sh` in a fresh shallow
+  clone), rulesets emulated by a pre-receive hook, forged bundles, planted
+  hooks, a missing key;
+- `marketplace/tests/simulate_guard.py`: the guard's `check-paths` decision
+  for gate tests 2-4 and 6;
+- `marketplace/tests/test_check_publish_approvals.py`: the approval gate on
+  real git histories (also run by `cargo test`).

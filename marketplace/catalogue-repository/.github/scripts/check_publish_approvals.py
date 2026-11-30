@@ -1,41 +1,45 @@
 """Publish gate: nothing reaches the catalogue without an independent review.
 
-Run by the Publish workflow before anything is generated, with a read-only
-token. For the push being published (EVENT_BEFORE..EVENT_AFTER on BRANCH):
+Run by the Publish workflow's first job (no secrets, read-only token) on a
+FULL clone of the catalogue at the pushed commit, before anything is
+generated. It checks the provenance of the whole tree that will be
+published, not just the commits of one push, so content that landed
+earlier (a refused run, a cancelled run, a bypass) is checked every time.
 
-- a forced push is refused;
-- a newly created branch must start empty (no publishers or packages);
-- every commit is checked with GitHub's API. Commits that change only
-  generated files (artifacts/, index.json; Publish's own commits) are
-  regenerated and re-validated by Publish, so they need no review. Every
-  other commit must belong to a pull request MERGED into BRANCH that a
+Along `catalogue`'s first-parent history (each merge counted as one change
+against its first parent, renames as a deletion plus an addition):
+
+- the root commit is the bootstrap: it may not add publishers or packages;
+- for every path other than the generated ones (artifacts/, index.json)
+  that has ever existed, the commit that last added, changed or deleted it
+  must be the root, or the merge commit of a pull request merged into the
+  catalogue branch (matched by GitHub's recorded merge commit) that a
   maintainer approved:
     * the approval is the reviewer's latest review and is APPROVED;
-    * it was given on the pull request's final head commit (changes pushed
-      after the approval are not approved);
+    * it was given on the pull request's final head commit;
     * the reviewer's numeric account id is in MAINTAINER_IDS;
-    * the reviewer is not the pull request's author (no self-approval;
-      the author's identity alone never establishes approval).
+    * the reviewer is neither the pull request's author nor the author or
+      committer of any of its commits (no self-approval);
+- a merged pull request may never change generated files.
 
-Anything unexpected (an API error, a truncated list, a malformed
-MAINTAINER_IDS) fails closed. Exit status: 0 approved, 1 refused.
+A forced push, a shallow clone, an API error, a truncated list or a
+malformed MAINTAINER_IDS fails closed. Exit status: 0 approved, 1 refused.
 
-Environment: GITHUB_REPOSITORY, GH_TOKEN, EVENT_BEFORE, EVENT_AFTER,
-EVENT_FORCED, MAINTAINER_IDS, BRANCH, GITHUB_API_URL (optional).
+Environment: GITHUB_REPOSITORY, GH_TOKEN, EVENT_AFTER, EVENT_FORCED,
+MAINTAINER_IDS, BRANCH, REPO_DIR (the catalogue clone), GITHUB_API_URL.
 """
 
 import json
 import os
 import re
+import subprocess
 import sys
 import urllib.error
 import urllib.request
 
-ZERO = "0" * 40
 GENERATED_PREFIXES = ("artifacts/",)
 GENERATED_FILES = ("index.json",)
-MAX_COMPARE_COMMITS = 250
-COMMIT_FILES_PAGE = 300
+SUBMISSION_PREFIXES = ("publishers/", "packages/")
 
 
 class Refused(Exception):
@@ -77,8 +81,41 @@ class GitHub:
             if len(batch) < 100:
                 return items
             page += 1
-            if page > 50:
+            if page > 100:
                 raise Refused(f"too many pages for {path}")
+
+
+class Git:
+    def __init__(self, directory):
+        self.directory = directory
+
+    def run(self, *args):
+        result = subprocess.run(
+            ["git", "-C", self.directory, *args],
+            capture_output=True, text=True, encoding="utf-8",
+        )
+        if result.returncode != 0:
+            raise Refused(f"git {' '.join(args)} failed: {result.stderr.strip()}")
+        return result.stdout
+
+    def mainline(self, after):
+        """[(commit, parents, [(status, path)])], newest first, along the
+        first parent; merges diffed against their first parent, no renames."""
+        if self.run("rev-parse", "--is-shallow-repository").strip() != "false":
+            raise Refused("the catalogue clone is shallow; Publish needs its full history")
+        out = self.run(
+            "log", "--first-parent", "-m", "--no-renames", "--name-status",
+            "--format=@@%H %P", after, "--",
+        )
+        commits = []
+        for line in out.splitlines():
+            if line.startswith("@@"):
+                fields = line[2:].split()
+                commits.append((fields[0], fields[1:], []))
+            elif line.strip():
+                status, path = line.split("\t", 1)
+                commits[-1][2].append((status[0], path))
+        return commits
 
 
 def parse_maintainers(text):
@@ -98,88 +135,98 @@ def is_generated(path):
     return path in GENERATED_FILES or path.startswith(GENERATED_PREFIXES)
 
 
-def pull_request_approved(api, repo, number, maintainers):
-    """Why the merged pull request `number` is not approved, or None."""
-    pr = api.get(f"repos/{repo}/pulls/{number}")
-    author = pr["user"]["id"]
+def user_id(user):
+    return user.get("id") if isinstance(user, dict) else None
+
+
+def pull_request_problem(api, repo, pr, maintainers):
+    """Why the merged pull request is not approved, or None."""
+    number = pr["number"]
     head = pr["head"]["sha"]
+    involved = {user_id(pr.get("user"))}
+    for commit in api.get_all(f"repos/{repo}/pulls/{number}/commits"):
+        involved.add(user_id(commit.get("author")))
+        involved.add(user_id(commit.get("committer")))
+    involved.discard(None)
     latest = {}
     for review in api.get_all(f"repos/{repo}/pulls/{number}/reviews"):
-        user = review.get("user") or {}
-        if "id" not in user:
+        reviewer = user_id(review.get("user"))
+        if reviewer is None:
             continue
-        # Comments do not replace an approval or a change request.
+        # Comments neither give nor withdraw an approval.
         if review.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
-            latest[user["id"]] = review
-    approvals = [
+            latest[reviewer] = review
+    approvers = [
         reviewer
         for reviewer, review in latest.items()
         if review.get("state") == "APPROVED"
         and review.get("commit_id") == head
         and reviewer in maintainers
-        and reviewer != author
+        and reviewer not in involved
     ]
-    if approvals:
+    if approvers:
         return None
-    stale = [
-        r for r, review in latest.items()
-        if review.get("state") == "APPROVED" and review.get("commit_id") != head
-    ]
-    if stale:
+    if any(r.get("state") == "APPROVED" and r.get("commit_id") != head for r in latest.values()):
         return f"pull request #{number}: changed after its approval (head {head[:7]} was not approved)"
-    return f"pull request #{number}: no approval by a maintainer other than its author on its final commit"
+    return (
+        f"pull request #{number}: no approval on its final commit by a maintainer "
+        "who did not write or commit any of it"
+    )
 
 
-def check(api, repo, before, after, forced, maintainers, branch):
+def check(api, git, repo, after, forced, maintainers, branch):
     """Problems that refuse the publication (empty: approved)."""
     if forced:
         return [f"a forced push to {branch} is never published"]
     if not re.fullmatch(r"[0-9a-f]{40}", after or ""):
         return ["the pushed commit is unknown"]
-    if before == ZERO or not before:
-        tree = api.get(f"repos/{repo}/git/trees/{after}?recursive=1")
-        if tree.get("truncated"):
-            return ["the new branch's file list is truncated"]
-        content = [
-            entry["path"]
-            for entry in tree.get("tree", [])
-            if entry.get("type") == "blob"
-            and entry["path"].startswith(("publishers/", "packages/"))
-            and not entry["path"].endswith(".gitkeep")
-        ]
-        if content:
-            return [f"a new {branch} branch must start empty; it holds {content[0]}"]
-        return []
+    mainline = git.mainline(after)
+    roots = [c for c, parents, _ in mainline if not parents]
+    if len(roots) != 1:
+        return ["the catalogue history must have exactly one root (the bootstrap)"]
+    root = roots[0]
 
-    compare = api.get(f"repos/{repo}/compare/{before}...{after}")
-    if compare.get("status") not in ("ahead", "identical"):
-        return [f"the push is not a fast-forward ({compare.get('status')})"]
-    commits = compare.get("commits", [])
-    if compare.get("total_commits") != len(commits) or len(commits) >= MAX_COMPARE_COMMITS:
-        return ["too many commits in one push to check; push fewer"]
+    problems = []
+    last_change = {}
+    for commit, _, changes in mainline:  # newest first
+        for _, path in changes:
+            last_change.setdefault(path, commit)
+    root_changes = next(changes for c, _, changes in mainline if c == root)
+    seeded = [
+        path for _, path in root_changes
+        if path.startswith(SUBMISSION_PREFIXES) and not path.endswith(".gitkeep")
+    ]
+    if seeded:
+        problems.append(f"the bootstrap commit must not add submissions ({seeded[0]})")
 
-    problems, verdicts = [], {}
-    for entry in commits:
-        sha = entry["sha"]
-        detail = api.get(f"repos/{repo}/commits/{sha}")
-        files = [f["filename"] for f in detail.get("files", [])]
-        if files and len(files) < COMMIT_FILES_PAGE and all(is_generated(f) for f in files):
-            continue  # Publish's own output: regenerated and re-validated
-        pulls = [
-            pr for pr in api.get(f"repos/{repo}/commits/{sha}/pulls")
-            if pr.get("base", {}).get("ref") == branch and pr.get("merged_at")
-        ]
-        if not pulls:
-            problems.append(f"{sha[:7]} reached {branch} without a merged pull request")
+    merged = {}
+    for pr in api.get_all(f"repos/{repo}/pulls?state=closed&base={branch}"):
+        if pr.get("merged_at") and pr.get("merge_commit_sha") and pr.get("base", {}).get("ref") == branch:
+            merged[pr["merge_commit_sha"]] = pr
+
+    # A reviewed pull request may never change generated files.
+    for commit, _, changes in mainline:
+        if commit in merged and any(is_generated(path) for _, path in changes):
+            problems.append(
+                f"pull request #{merged[commit]['number']} changed generated files "
+                "(only Publish writes artifacts/ and index.json)"
+            )
+
+    needed = {}
+    for path, commit in sorted(last_change.items()):
+        if not is_generated(path) and commit != root:
+            needed.setdefault(commit, path)
+    verdicts = {}
+    for commit, path in needed.items():
+        pr = merged.get(commit)
+        if pr is None:
+            problems.append(f"{commit[:7]} changed {path} without a merged, reviewed pull request")
             continue
-        reasons = []
-        for pr in pulls:
-            number = pr["number"]
-            if number not in verdicts:
-                verdicts[number] = pull_request_approved(api, repo, number, maintainers)
-            reasons.append(verdicts[number])
-        if all(reasons):
-            problems.extend(f"{sha[:7]}: {reason}" for reason in reasons)
+        number = pr["number"]
+        if number not in verdicts:
+            verdicts[number] = pull_request_problem(api, repo, pr, maintainers)
+        if verdicts[number]:
+            problems.append(f"{commit[:7]} ({path}): {verdicts[number]}")
     return problems
 
 
@@ -190,8 +237,8 @@ def main():
         api = GitHub(env.get("GITHUB_API_URL", "https://api.github.com"), env["GH_TOKEN"])
         problems = check(
             api,
+            Git(env.get("REPO_DIR", ".")),
             env["GITHUB_REPOSITORY"],
-            env.get("EVENT_BEFORE", ""),
             env.get("EVENT_AFTER", ""),
             env.get("EVENT_FORCED", "false") == "true",
             maintainers,
@@ -204,7 +251,7 @@ def main():
     if problems:
         print("Publication refused: nothing was generated or pushed.")
         return 1
-    print("Every change being published was approved by a maintainer on its final commit.")
+    print("Everything in the catalogue was approved by a maintainer on its final commit.")
     return 0
 
 

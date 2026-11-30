@@ -1,19 +1,17 @@
 #!/usr/bin/env bash
-# Local simulation of the catalogue's Publish under the planned rulesets.
-# Nothing touches GitHub: a bare repository stands in for it, and its
-# pre-receive hook enforces the rulesets by pusher identity (PUSHER):
+# Local simulation of the catalogue's two-job Publish under the planned
+# rulesets. Nothing touches GitHub: a bare repository stands in for it, and
+# its pre-receive hook enforces the rulesets by pusher identity (PUSHER):
 #   - `catalogue`: only fast-forwards; only "deploy-key" (Publish) and
 #     "pr-merge" (a reviewed pull request merged by GitHub) may update it;
 #     only "admin" may create it (before its ruleset exists);
-#   - every other branch and every tag: the deploy key is refused (the
-#     application, tag and branch-creation rulesets give it no bypass).
-# Then it runs the real .github/scripts/publish.sh and push.sh.
+#   - every other branch and every tag: the deploy key is refused.
+# Job "generate" runs the real publish.sh in a FULL clone and writes a
+# bundle; job "push" runs the real push.sh in a fresh SHALLOW clone (as
+# actions/checkout makes it) and verifies the bundle before pushing.
+# (The approval gate has its own tests: test_check_publish_approvals.py.)
 #
 #   bash marketplace/tests/simulate_publish.sh VALIDATOR SUBMISSION_DIR
-#
-# VALIDATOR: a built Patchwork binary (the pinned validator).
-# SUBMISSION_DIR: a folder holding publishers/ and packages/ of one valid
-# submission (as Share to Marketplace writes them).
 set -euo pipefail
 TOOL="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 SUBMISSION="$(cd "$2" && pwd)"
@@ -49,35 +47,43 @@ done
 HOOK
 chmod +x "$work/origin.git/hooks/pre-receive"
 origin="file://$work/origin.git"
-
 git_as() { git -c user.name=sim -c user.email=sim@example.invalid -c core.autocrlf=false "$@"; }
+tip() { git ls-remote "$origin" refs/heads/catalogue | cut -f1; }
 
-# Bootstrap: an admin creates the empty catalogue branch (deployment step 6).
-git init -q -b catalogue "$work/seed"
-cp -r "$TEMPLATE/." "$work/seed/"
-cd "$work/seed"
-git_as add -A && git_as commit -qm "Initialize the catalogue"
-PUSHER=admin git push -q "$origin" catalogue
-base="$(git rev-parse HEAD)"
-ok "admin created the empty catalogue branch"
-
-publish_from() { # $1: commit to publish; prints the work clone path
-  local dir="$work/run-$RANDOM$RANDOM"
-  git clone -q "$origin" "$dir"
+# Job 1 (generate): a full clone at $1; writes $work/bundle-$2 (or none).
+generate() {
+  local dir="$work/gen-$2"
+  git clone -q "$origin" "$dir" 2>/dev/null
   git -C "$dir" checkout -q --detach "$1"
-  echo "$dir"
+  (cd "$dir" && BUNDLE="$work/bundle-$2" bash .github/scripts/publish.sh >/dev/null)
+}
+# Job 2 (push): a fresh shallow clone at $1; pushes bundle $2 with key $3.
+push_bundle() {
+  local dir="$work/push-$RANDOM$RANDOM"
+  git init -q "$dir"
+  git -C "$dir" fetch -q --depth 1 "$origin" "$1"
+  git -C "$dir" checkout -q --detach FETCH_HEAD
+  (cd "$dir" && BUNDLE="$2" BASE_SHA="$1" DEPLOY_KEY="$3" PUBLISH_URL="$origin" PUSHER=deploy-key \
+    bash .github/scripts/push.sh)
 }
 
-# First Publish run: writes the empty index.
-run="$(publish_from "$base")"
-(cd "$run" && bash .github/scripts/publish.sh >/dev/null)
-(cd "$run" && BASE_SHA="$base" DEPLOY_KEY="simulated-key" PUBLISH_URL="$origin" PUSHER=deploy-key \
-  bash .github/scripts/push.sh >/dev/null)
+# Bootstrap: an admin creates the empty catalogue branch.
+git init -q -b catalogue "$work/seed"
+cp -r "$TEMPLATE/." "$work/seed/"
+git_as -C "$work/seed" add -A && git_as -C "$work/seed" commit -qm "Initialize the catalogue"
+PUSHER=admin git -C "$work/seed" push -q "$origin" catalogue
+base="$(tip)"
+ok "admin created the empty catalogue branch"
+
+# First Publish: the empty index.
+generate "$base" first
+[[ -f "$work/bundle-first" ]] || fail "no bundle for the first index"
+push_bundle "$base" "$work/bundle-first" "simulated-key" >/dev/null
 git -C "$work/seed" fetch -q "$origin" catalogue
 git -C "$work/seed" show FETCH_HEAD:index.json | grep -q '"kind": "patchwork-catalogue"' \
   && ok "first Publish pushed an empty index.json" || fail "no index after first Publish"
 
-# Unauthorized publishing: a maintainer pushes a submission directly.
+# A submission: refused as a direct push, accepted as a reviewed merge.
 git -C "$work/seed" checkout -q FETCH_HEAD
 cp -r "$SUBMISSION/publishers" "$SUBMISSION/packages" "$work/seed/"
 git_as -C "$work/seed" add -A && git_as -C "$work/seed" commit -qm "Add submission"
@@ -85,82 +91,112 @@ if PUSHER=maintainer git -C "$work/seed" push -q "$origin" HEAD:refs/heads/catal
   fail "a direct push reached catalogue"
 fi
 ok "a direct (unreviewed) push to catalogue is refused"
-# The same change merged from a reviewed pull request.
 PUSHER=pr-merge git -C "$work/seed" push -q "$origin" HEAD:refs/heads/catalogue
-merged="$(git -C "$work/seed" rev-parse HEAD)"
+merged="$(tip)"
 ok "a reviewed pull request merge reaches catalogue"
 
+# The generate job refuses a shallow clone (the endless-loop guard).
+shallow="$work/gen-shallow"
+git init -q "$shallow"
+git -C "$shallow" fetch -q --depth 1 "$origin" "$merged"
+git -C "$shallow" checkout -q --detach FETCH_HEAD
+if (cd "$shallow" && BUNDLE="$work/bundle-shallow" bash .github/scripts/publish.sh >/dev/null 2>&1); then
+  fail "publish.sh ran on a shallow clone"
+fi
+ok "the generate job refuses a shallow clone"
+
+generate "$merged" good
+[[ -f "$work/bundle-good" ]] || fail "no bundle for the submission"
+
 # Deployment credentials unavailable: nothing is pushed.
-run="$(publish_from "$merged")"
-(cd "$run" && bash .github/scripts/publish.sh >/dev/null)
-if (cd "$run" && BASE_SHA="$merged" DEPLOY_KEY="" PUBLISH_URL="$origin" PUSHER=deploy-key \
-    bash .github/scripts/push.sh >/dev/null 2>&1); then
-  fail "pushed without a deploy key"
-fi
-[[ "$(git ls-remote "$origin" refs/heads/catalogue | cut -f1)" == "$merged" ]] \
-  && ok "without the deploy key the job fails and nothing is pushed" || fail "catalogue moved"
+if push_bundle "$merged" "$work/bundle-good" "" >/dev/null 2>&1; then fail "pushed without a key"; fi
+[[ "$(tip)" == "$merged" ]] && ok "without the deploy key nothing is pushed" || fail "catalogue moved"
 
-# Only generated files are ever pushed.
-(cd "$run" && echo tampered >> README.md && git_as commit -qam "sneak a change")
-if (cd "$run" && BASE_SHA="$merged" DEPLOY_KEY="simulated-key" PUBLISH_URL="$origin" PUSHER=deploy-key \
-    bash .github/scripts/push.sh >/dev/null 2>&1); then
-  fail "a non-generated change was pushed"
-fi
-ok "push.sh refuses anything but artifacts/ and index.json"
+# Forged bundles are refused before the key is used.
+forge() { # $1: name; then a command run in a full clone at $merged
+  local name="$1" dir="$work/forge-$1"; shift
+  git clone -q "$origin" "$dir" 2>/dev/null
+  git -C "$dir" checkout -q --detach "$merged"
+  (cd "$dir" && "$@")
+  git -C "$dir" branch -f publish HEAD
+  git -C "$dir" bundle create -q "$work/bundle-$name" refs/heads/publish "^$merged" 2>/dev/null
+}
+forge readme bash -c 'echo x >> README.md && git -c user.name=a -c user.email=a@b commit -qam readme'
+forge three bash -c 'for i in 1 2 3; do echo $i > index.json; git -c user.name=a -c user.email=a@b commit -qam "i$i"; done'
+forge delete bash -c 'f=$(git ls-files artifacts | grep -v gitkeep | head -1); [[ -n "$f" ]] || f=artifacts/.gitkeep; git rm -q "$f"; git -c user.name=a -c user.email=a@b commit -qm del'
+forge mode bash -c 'mkdir -p artifacts/x && echo "#!/bin/sh" > artifacts/x/run && git add artifacts/x/run && git update-index --chmod=+x artifacts/x/run && git -c user.name=a -c user.email=a@b commit -qm exec'
+forge rename bash -c 'mkdir -p artifacts/r && git mv README.md artifacts/r/README.md && git -c user.name=a -c user.email=a@b commit -qm mv'
+refused_for() { # $1: bundle name, $2: the reason push.sh must give
+  [[ -s "$work/bundle-$1" ]] || fail "forged bundle '$1' was not built"
+  local out
+  if out="$(push_bundle "$merged" "$work/bundle-$1" "simulated-key" 2>&1)"; then
+    fail "forged bundle '$1' was pushed"
+  fi
+  [[ "$out" == *"$2"* ]] || fail "forged bundle '$1' refused for another reason: $out"
+}
+refused_for readme "only artifacts/ and index.json are generated"
+refused_for three "must hold 1 or 2 commits"
+refused_for delete "only regular files are added or updated"
+refused_for mode "only regular files are added or updated"
+refused_for rename "only artifacts/ and index.json are generated"
+# A bundle built on another commit (the bootstrap) is refused too.
+refused_for first "not valid for this commit"
+[[ "$(tip)" == "$merged" ]] \
+  && ok "forged bundles (other files, 3 commits, deletion, executable, rename, wrong base) are refused" \
+  || fail "catalogue moved"
 
-# Publishing under the rulesets: the deploy key publishes the submission.
-run="$(publish_from "$merged")"
-(cd "$run" && bash .github/scripts/publish.sh >/dev/null)
-(cd "$run" && BASE_SHA="$merged" DEPLOY_KEY="simulated-key" PUBLISH_URL="$origin" PUSHER=deploy-key \
-  bash .github/scripts/push.sh >/dev/null)
-published="$(git ls-remote "$origin" refs/heads/catalogue | cut -f1)"
-[[ "$(git -C "$run" rev-list --count "$merged..$published")" == 2 ]] \
+# A git hook planted in the push job's checkout never runs.
+hookdir="$work/push-hooked"
+git init -q "$hookdir"
+git -C "$hookdir" fetch -q --depth 1 "$origin" "$merged"
+git -C "$hookdir" checkout -q --detach FETCH_HEAD
+printf '#!/bin/sh\ntouch "%s/hook-ran"\n' "$work" > "$hookdir/.git/hooks/pre-push"
+chmod +x "$hookdir/.git/hooks/pre-push"
+(cd "$hookdir" && BUNDLE="$work/bundle-good" BASE_SHA="$merged" DEPLOY_KEY="simulated-key" \
+  PUBLISH_URL="$origin" PUSHER=deploy-key bash .github/scripts/push.sh >/dev/null)
+[[ ! -e "$work/hook-ran" ]] && ok "the push runs with git hooks disabled" || fail "a planted hook ran"
+published="$(tip)"
+[[ "$(git -C "$work/seed" rev-list --count "$merged..$published" 2>/dev/null || (git -C "$work/seed" fetch -q "$origin" catalogue && git -C "$work/seed" rev-list --count "$merged..FETCH_HEAD"))" == 2 ]] \
   && ok "Publish pushed exactly its artifacts and index commits" || fail "unexpected publish commits"
-"$TOOL" catalogue validate --root "$run" --repository "$GITHUB_REPOSITORY" --branch catalogue >/dev/null \
+check="$work/check"
+git clone -q "$origin" "$check" 2>/dev/null
+git -C "$check" checkout -q catalogue
+"$TOOL" catalogue validate --root "$check" --repository "$GITHUB_REPOSITORY" --branch catalogue >/dev/null \
   && ok "the published catalogue is valid" || fail "published catalogue invalid"
 
-# Idempotent re-run: nothing new, nothing pushed, no key needed. Publish's
-# own push starts another run whose HEAD is a later commit that changed no
-# catalogue content (here an empty commit, dated well after the index); that
-# run must not regenerate the index with a newer time (an endless loop).
-later="$(cd "$run" && GIT_COMMITTER_DATE="@$(( $(date +%s) + 3600 )) +0000" \
-  git -c user.name=bot -c user.email=bot@example.invalid commit-tree "$published^{tree}" \
-  -p "$published" -m "a later commit that changes no content")"
-PUSHER=deploy-key git -C "$run" push -q "$origin" "$later:refs/heads/catalogue"
-published="$later"
-run="$(publish_from "$published")"
-(cd "$run" && bash .github/scripts/publish.sh >/dev/null)
-out="$(cd "$run" && BASE_SHA="$published" DEPLOY_KEY="" PUBLISH_URL="$origin" bash .github/scripts/push.sh 2>&1)" \
-  || fail "re-run was not idempotent: it regenerated something to push ($(git -C "$run" log --oneline -1))"
-[[ "$out" == *"Nothing new"* && "$(git -C "$run" rev-parse HEAD)" == "$published" ]] \
-  && ok "a re-run publishes nothing and needs no key" || fail "re-run was not idempotent: $out"
+# Publish's own push starts another run whose HEAD is Publish's index
+# commit (later than the content): it must find nothing new.
+generate "$published" rerun
+[[ ! -f "$work/bundle-rerun" ]] && ok "a re-run finds nothing new (no loop, no push job)" \
+  || fail "re-run was not idempotent: it generated a bundle"
 
-# Invalid catalogue artifacts: a merged change that alters a published
-# artifact fails Publish before anything is pushed.
-run="$(publish_from "$published")"
-artifact="$(cd "$run" && git ls-files artifacts | grep '\.pwpkg$' | head -1)"
-(cd "$run" && printf 'x' >> "$artifact" && git_as commit -qam "alter a published artifact")
-if (cd "$run" && bash .github/scripts/publish.sh >/dev/null 2>&1); then
+# Invalid catalogue artifacts: an altered published artifact fails Publish.
+altered="$work/gen-altered"
+git clone -q "$origin" "$altered" 2>/dev/null
+git -C "$altered" checkout -q --detach "$published"
+artifact="$(git -C "$altered" ls-files artifacts | grep '\.pwpkg$' | head -1)"
+(cd "$altered" && printf 'x' >> "$artifact" && git_as commit -qam "alter a published artifact")
+if (cd "$altered" && BUNDLE="$work/bundle-altered" bash .github/scripts/publish.sh >/dev/null 2>&1); then
   fail "an altered artifact was accepted"
 fi
 ok "an altered published artifact fails Publish (nothing generated or pushed)"
 
-# A failed job (validator unavailable) pushes nothing.
-run="$(publish_from "$published")"
-if (cd "$run" && TOOL="$work/missing.exe" bash .github/scripts/publish.sh >/dev/null 2>&1); then
+# A failed generate job (validator unavailable) produces nothing to push.
+if (cd "$altered" && git checkout -q --detach "$published" && TOOL="$work/missing.exe" \
+    BUNDLE="$work/bundle-failed" bash .github/scripts/publish.sh >/dev/null 2>&1); then
   fail "publish ran without a validator"
 fi
-ok "a failed Publish job stops before pushing"
+[[ ! -f "$work/bundle-failed" ]] && ok "a failed generate job hands nothing to the push job" || fail "bundle after failure"
 
 # The deploy key cannot write elsewhere, and history cannot be rewritten.
-if PUSHER=deploy-key git -C "$run" push -q "$origin" "$published:refs/heads/main" 2>/dev/null; then
+if PUSHER=deploy-key git -C "$check" push -q "$origin" "$published:refs/heads/main" 2>/dev/null; then
   fail "the deploy key wrote main"
 fi
-if PUSHER=deploy-key git -C "$run" push -q "$origin" "$published:refs/tags/v9" 2>/dev/null; then
+if PUSHER=deploy-key git -C "$check" push -q "$origin" "$published:refs/tags/v9" 2>/dev/null; then
   fail "the deploy key created a tag"
 fi
 ok "the deploy key cannot write main or tags"
-if PUSHER=deploy-key git -C "$run" push -q -f "$origin" "$base:refs/heads/catalogue" 2>/dev/null; then
+if PUSHER=deploy-key git -C "$check" push -q -f "$origin" "$base:refs/heads/catalogue" 2>/dev/null; then
   fail "catalogue history was rewritten"
 fi
 ok "catalogue history cannot be rewritten (force push refused)"
