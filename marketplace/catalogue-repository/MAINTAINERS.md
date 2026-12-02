@@ -160,8 +160,11 @@ application. Steps 1–3 come **before** the key exists.
 6. **Create `catalogue`:** an orphan branch with this folder's contents at
    its root, plus a `LICENSE` for the catalogue data. Keep `.gitattributes`
    (`* -text`): published files are hashed byte for byte. Fill in
-   `.github/CODEOWNERS`. Pushing it runs Publish, which writes the empty
-   `index.json` and pushes it.
+   `.github/CODEOWNERS`. It must be **one commit** (the bootstrap): the
+   Publish approval gate trusts only the root commit, and every later
+   change must arrive through a reviewed pull request, so a branch pushed
+   with extra direct commits is never published. Pushing it runs Publish,
+   which writes the empty `index.json` and pushes it.
 7. **Pass the deployment gate** (live tests; see the Patchwork source docs).
    Deployment stays blocked until then.
 8. **Ruleset for `catalogue`:**
