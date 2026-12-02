@@ -19,6 +19,12 @@ set -euo pipefail
 
 refuse() { echo "::error::$*; nothing was pushed"; exit 1; }
 
+# Only this checkout's own settings: no global or system git configuration
+# (a planted core.fsmonitor, pager, url.insteadOf...) is read, and ssh
+# ignores ~/.ssh/config (a planted ProxyCommand would run with the key).
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+unset GIT_SSH GIT_SSH_COMMAND GIT_ASKPASS SSH_ASKPASS GIT_EXEC_PATH GIT_TEMPLATE_DIR
+
 [[ "$(git rev-parse HEAD)" == "$BASE_SHA" ]] || refuse "the checkout is not the pushed commit"
 git bundle verify -q "$BUNDLE" >/dev/null 2>&1 || refuse "the bundle is not valid for this commit"
 git fetch -q --no-tags "$BUNDLE" "+refs/heads/publish:refs/publish/tip" || refuse "the bundle has no publish branch"
@@ -61,6 +67,6 @@ printf '%s\n' "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UO
 
 url="${PUBLISH_URL:-git@github.com:${GITHUB_REPOSITORY}.git}"
 ssh_bin="${SSH_BIN:-/usr/bin/ssh}"
-GIT_SSH_COMMAND="\"$ssh_bin\" -i \"$work/key\" -o IdentitiesOnly=yes -o UserKnownHostsFile=\"$work/known_hosts\" -o StrictHostKeyChecking=yes" \
+GIT_SSH_COMMAND="\"$ssh_bin\" -F /dev/null -i \"$work/key\" -o IdentitiesOnly=yes -o UserKnownHostsFile=\"$work/known_hosts\" -o StrictHostKeyChecking=yes" \
   git -c core.hooksPath=/dev/null push "$url" "${tip}:refs/heads/${BRANCH}"
 echo "Published ${tip} to ${BRANCH}."

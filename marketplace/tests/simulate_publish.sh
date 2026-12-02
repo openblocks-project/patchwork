@@ -152,9 +152,19 @@ git -C "$hookdir" fetch -q --depth 1 "$origin" "$merged"
 git -C "$hookdir" checkout -q --detach FETCH_HEAD
 printf '#!/bin/sh\ntouch "%s/hook-ran"\n' "$work" > "$hookdir/.git/hooks/pre-push"
 chmod +x "$hookdir/.git/hooks/pre-push"
-(cd "$hookdir" && BUNDLE="$work/bundle-good" BASE_SHA="$merged" DEPLOY_KEY="simulated-key" \
-  PUBLISH_URL="$origin" PUSHER=deploy-key bash .github/scripts/push.sh >/dev/null)
+# ...and a planted global git configuration (HOME/.gitconfig) that would
+# redirect the push to a decoy repository is ignored.
+git init -q --bare "$work/decoy.git"
+mkdir -p "$work/home"
+printf '[url "file://%s/decoy.git"]\n\tinsteadOf = %s\n' "$work" "$origin" > "$work/home/.gitconfig"
+HOME="$work/home" git config --global --get "url.file://$work/decoy.git.insteadof" >/dev/null \
+  || fail "the planted configuration is not in effect (the check would be vacuous)"
+(cd "$hookdir" && HOME="$work/home" BUNDLE="$work/bundle-good" BASE_SHA="$merged" DEPLOY_KEY="simulated-key" \
+  PUBLISH_URL="$origin" PUSHER=deploy-key bash .github/scripts/push.sh >/dev/null 2>&1) || true
 [[ ! -e "$work/hook-ran" ]] && ok "the push runs with git hooks disabled" || fail "a planted hook ran"
+[[ -z "$(git -C "$work/decoy.git" for-each-ref)" && "$(tip)" != "$merged" ]] \
+  && ok "a planted global git configuration is ignored (pushed to origin, not the decoy)" \
+  || fail "the push followed a planted url.insteadOf"
 published="$(tip)"
 [[ "$(git -C "$work/seed" rev-list --count "$merged..$published" 2>/dev/null || (git -C "$work/seed" fetch -q "$origin" catalogue && git -C "$work/seed" rev-list --count "$merged..FETCH_HEAD"))" == 2 ]] \
   && ok "Publish pushed exactly its artifacts and index commits" || fail "unexpected publish commits"

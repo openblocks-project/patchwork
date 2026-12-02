@@ -201,6 +201,8 @@ fn push_sh_verifies_the_bundle_before_the_key_is_used() {
         "only artifacts/ and index.json are generated",
         "only regular files are added or updated",
         "the deploy key is not available",
+        "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1",
+        "unset GIT_SSH GIT_SSH_COMMAND",
     ] {
         assert!(
             position(push_script(), check) < key_at,
@@ -212,6 +214,10 @@ fn push_sh_verifies_the_bundle_before_the_key_is_used() {
     assert!(push_script().contains("StrictHostKeyChecking=yes"));
     assert!(push_script().contains("core.hooksPath=/dev/null push"));
     assert!(push_script().contains("${SSH_BIN:-/usr/bin/ssh}"));
+    assert!(
+        push_script().contains("$ssh_bin\\\" -F /dev/null -i"),
+        "ssh ignores ~/.ssh/config"
+    );
 }
 
 // S5: no Actions cache where trust matters (Publish; the guard decides the
