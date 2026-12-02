@@ -97,6 +97,26 @@ fn frame(app: &mut PatchworkApp) {
     });
 }
 
+/// Run frames until `done` holds or `within` passes. UDP receipt goes
+/// through a reader thread, which a fully loaded machine may delay.
+fn frames_within(
+    app: &mut PatchworkApp,
+    within: Duration,
+    mut done: impl FnMut(&PatchworkApp) -> bool,
+) -> bool {
+    let deadline = std::time::Instant::now() + within;
+    loop {
+        frame(app);
+        if done(app) {
+            return true;
+        }
+        if std::time::Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn osc_log(app: &PatchworkApp, id: NodeId) -> Vec<f32> {
     match &app.graph.nodes[&id].node_type {
         NodeType::OscIn { last_args_text, .. } => last_args_text
@@ -202,8 +222,12 @@ fn tabs_with_identical_node_ids_never_share_a_device() {
     frame(&mut app);
     assert!(app.osc.is_listening(a));
     send_osc(port_a, 1.0);
-    std::thread::sleep(Duration::from_millis(100));
-    frame(&mut app);
+    // The port is bound before the reader starts; wait for the reader.
+    assert!(
+        frames_within(&mut app, Duration::from_secs(10), |app| !osc_log(app, a)
+            .is_empty()),
+        "tab A receives its own port"
+    );
     assert_eq!(osc_log(&app, a), vec![1.0], "tab A receives its own port");
 
     assert!(app.create_new_tab());
@@ -222,8 +246,9 @@ fn tabs_with_identical_node_ids_never_share_a_device() {
     frame(&mut app);
     assert!(osc_log(&app, b).is_empty(), "no cross-document events");
     send_osc(port_b, 3.0);
-    std::thread::sleep(Duration::from_millis(100));
-    frame(&mut app);
+    assert!(frames_within(&mut app, Duration::from_secs(10), |app| {
+        !osc_log(app, b).is_empty()
+    }));
     assert_eq!(osc_log(&app, b), vec![3.0]);
 
     // Back to tab A: B's port is released, A listens on its own again.
@@ -234,8 +259,9 @@ fn tabs_with_identical_node_ids_never_share_a_device() {
     assert!(app.osc.is_listening(a));
     send_osc(port_b, 4.0);
     send_osc(port_a, 5.0);
-    std::thread::sleep(Duration::from_millis(100));
-    frame(&mut app);
+    frames_within(&mut app, Duration::from_secs(10), |app| {
+        osc_log(app, a) == vec![5.0]
+    });
     assert_eq!(osc_log(&app, a), vec![5.0]);
 
     // Closing the active tab releases its devices too.

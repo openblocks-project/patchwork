@@ -234,6 +234,14 @@ application commit. It is confined to job `report`:
 
 ### Deployment gate (live tests)
 
+The `catalogue` ruleset to apply is versioned in
+[`marketplace/github-settings/catalogue-ruleset.json`](../../marketplace/github-settings/catalogue-ruleset.json).
+Its required checks ("Submission paths", "Validate submission") are
+restricted to integration id 15368, the GitHub Actions app, so a status of
+the same name posted by anyone else does not count; `cargo test` checks
+that the names match what the workflows post.
+
+
 Rely on the guard only after all of these pass, using a scratch pull
 request into `catalogue` from a fork owned by a second account:
 1. **Attachment:** the `Submission paths` status appears on the PR's head

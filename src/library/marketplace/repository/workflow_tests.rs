@@ -290,3 +290,83 @@ fn the_publish_approval_gate_tests_pass() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+const CATALOGUE_RULESET: &str =
+    include_str!("../../../../marketplace/github-settings/catalogue-ruleset.json");
+
+/// GitHub's app id of GitHub Actions (`GET /apps/github-actions`): the
+/// source the guard's status and the Validate check are posted by.
+const GITHUB_ACTIONS_APP_ID: u64 = 15368;
+
+// S10: the `catalogue` ruleset requires exactly the checks the workflows
+// produce, only from GitHub Actions, and keeps the review and merge rules
+// the approval gate relies on.
+#[test]
+fn the_catalogue_ruleset_matches_the_workflows() {
+    let ruleset: serde_json::Value = serde_json::from_str(CATALOGUE_RULESET).unwrap();
+    assert_eq!(ruleset["target"], "branch");
+    assert_eq!(ruleset["enforcement"], "active");
+    assert_eq!(
+        ruleset["conditions"]["ref_name"]["include"],
+        serde_json::json!(["refs/heads/catalogue"])
+    );
+    // Only the deploy key (Publish's push job) bypasses it.
+    assert_eq!(
+        ruleset["bypass_actors"],
+        serde_json::json!([{ "actor_id": null, "actor_type": "DeployKey", "bypass_mode": "always" }])
+    );
+    let rules = ruleset["rules"].as_array().unwrap();
+    let rule = |kind: &str| {
+        rules
+            .iter()
+            .find(|r| r["type"] == kind)
+            .unwrap_or_else(|| panic!("rule {kind} missing"))
+    };
+    rule("deletion");
+    rule("non_fast_forward");
+    let review = &rule("pull_request")["parameters"];
+    assert!(review["required_approving_review_count"].as_u64().unwrap() >= 1);
+    assert_eq!(review["require_code_owner_review"], true);
+    assert_eq!(
+        review["require_last_push_approval"], true,
+        "S9: new approval after changes"
+    );
+    assert_eq!(review["dismiss_stale_reviews_on_push"], true);
+    assert_eq!(
+        review["allowed_merge_methods"],
+        serde_json::json!(["merge", "squash"]),
+        "the approval gate matches merge commits; no rebase merges"
+    );
+
+    let checks = &rule("required_status_checks")["parameters"];
+    assert_eq!(checks["strict_required_status_checks_policy"], true);
+    let required: Vec<(String, u64)> = checks["required_status_checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["context"].as_str().unwrap().to_string(),
+                c["integration_id"]
+                    .as_u64()
+                    .expect("every check restricted to a source"),
+            )
+        })
+        .collect();
+    // The names are exactly what the workflows post.
+    assert!(GUARD.contains("-f context=\"Submission paths\""));
+    assert!(VALIDATE.contains("    name: Validate submission\n"));
+    assert_eq!(
+        required,
+        [
+            ("Submission paths".to_string(), GITHUB_ACTIONS_APP_ID),
+            ("Validate submission".to_string(), GITHUB_ACTIONS_APP_ID),
+        ],
+        "S10: both checks, from GitHub Actions only"
+    );
+    // The guard posts its status with the workflow's own token, so GitHub
+    // attributes it to the GitHub Actions app.
+    let report = job(GUARD, "report");
+    assert!(report.contains("GH_TOKEN: ${{ github.token }}"));
+    assert!(report.contains("statuses/${HEAD_SHA}"));
+}
