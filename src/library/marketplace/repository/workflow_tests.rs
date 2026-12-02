@@ -3,16 +3,42 @@
 //! cannot run on GitHub from a test, so their structure is checked here,
 //! and the Publish approval gate's own tests (Python) are run.
 
-const PUBLISH: &str =
-    include_str!("../../../../marketplace/catalogue-repository/.github/workflows/publish.yml");
-const VALIDATE: &str =
-    include_str!("../../../../marketplace/catalogue-repository/.github/workflows/validate.yml");
-const GUARD: &str =
-    include_str!("../../../../marketplace/default-branch/.github/workflows/submission-paths.yml");
-const PUSH_SCRIPT: &str =
-    include_str!("../../../../marketplace/catalogue-repository/.github/scripts/push.sh");
-const PUBLISH_SCRIPT: &str =
-    include_str!("../../../../marketplace/catalogue-repository/.github/scripts/publish.sh");
+/// A template's text with line endings normalized: checkouts may convert
+/// them (CI checks out with CRLF outside the catalogue's `* -text`).
+macro_rules! template {
+    ($name:ident, $path:literal) => {
+        fn $name() -> &'static str {
+            static TEXT: std::sync::LazyLock<String> =
+                std::sync::LazyLock::new(|| include_str!($path).replace("\r\n", "\n"));
+            &TEXT
+        }
+    };
+}
+
+template!(
+    publish,
+    "../../../../marketplace/catalogue-repository/.github/workflows/publish.yml"
+);
+template!(
+    validate,
+    "../../../../marketplace/catalogue-repository/.github/workflows/validate.yml"
+);
+template!(
+    guard,
+    "../../../../marketplace/default-branch/.github/workflows/submission-paths.yml"
+);
+template!(
+    push_script,
+    "../../../../marketplace/catalogue-repository/.github/scripts/push.sh"
+);
+template!(
+    publish_script,
+    "../../../../marketplace/catalogue-repository/.github/scripts/publish.sh"
+);
+template!(
+    catalogue_ruleset,
+    "../../../../marketplace/github-settings/catalogue-ruleset.json"
+);
 
 /// The lines that are not comments.
 fn code(text: &str) -> Vec<&str> {
@@ -75,9 +101,9 @@ fn uses(text: &str) -> Vec<String> {
 #[test]
 fn every_marketplace_action_is_pinned_to_a_commit() {
     for (name, workflow) in [
-        ("publish", PUBLISH),
-        ("validate", VALIDATE),
-        ("guard", GUARD),
+        ("publish", publish()),
+        ("validate", validate()),
+        ("guard", guard()),
     ] {
         let all = uses(workflow);
         assert!(!all.is_empty(), "{name}: no actions found");
@@ -97,11 +123,11 @@ fn every_marketplace_action_is_pinned_to_a_commit() {
 // builds nothing and runs only GitHub's own pinned actions and push.sh.
 #[test]
 fn the_deploy_key_is_isolated_in_the_push_job() {
-    let generate = job(PUBLISH, "generate");
-    let push = job(PUBLISH, "push");
+    let generate = job(publish(), "generate");
+    let push = job(publish(), "push");
     // Exactly one secret, in the push job's last step.
     assert_eq!(
-        code(PUBLISH)
+        code(publish())
             .iter()
             .filter(|l| l.contains("secrets"))
             .count(),
@@ -138,7 +164,7 @@ fn the_deploy_key_is_isolated_in_the_push_job() {
             "push job runs {action}"
         );
     }
-    for line in code(PUBLISH) {
+    for line in code(publish()) {
         for persisted in ["GITHUB_ENV", "GITHUB_PATH", "BASH_ENV"] {
             if line.contains(persisted) {
                 assert!(
@@ -149,23 +175,23 @@ fn the_deploy_key_is_isolated_in_the_push_job() {
         }
     }
     // Every checkout drops its credentials; no ssh-key input anywhere.
-    let checkouts = code(PUBLISH)
+    let checkouts = code(publish())
         .iter()
         .filter(|l| l.contains("actions/checkout@"))
         .count();
-    let without = code(PUBLISH)
+    let without = code(publish())
         .iter()
         .filter(|l| l.contains("persist-credentials: false"))
         .count();
     assert_eq!(checkouts, without, "every checkout drops its credentials");
-    assert!(!PUBLISH.contains("ssh-key:"));
+    assert!(!publish().contains("ssh-key:"));
 }
 
 // push.sh trusts nothing from the generate job and keeps the key off disk
 // configs: it verifies the bundle, disables hooks and pins ssh.
 #[test]
 fn push_sh_verifies_the_bundle_before_the_key_is_used() {
-    let key_at = position(PUSH_SCRIPT, "printf '%s\\n' \"$DEPLOY_KEY\"");
+    let key_at = position(push_script(), "printf '%s\\n' \"$DEPLOY_KEY\"");
     for check in [
         "git bundle verify",
         "the bundle does not build on the pushed commit",
@@ -177,22 +203,22 @@ fn push_sh_verifies_the_bundle_before_the_key_is_used() {
         "the deploy key is not available",
     ] {
         assert!(
-            position(PUSH_SCRIPT, check) < key_at,
+            position(push_script(), check) < key_at,
             "{check} must come before the key"
         );
     }
-    assert!(!code(PUSH_SCRIPT).iter().any(|l| l.contains("git config")));
-    assert!(PUSH_SCRIPT.contains("trap 'rm -rf \"$work\"' EXIT"));
-    assert!(PUSH_SCRIPT.contains("StrictHostKeyChecking=yes"));
-    assert!(PUSH_SCRIPT.contains("core.hooksPath=/dev/null push"));
-    assert!(PUSH_SCRIPT.contains("${SSH_BIN:-/usr/bin/ssh}"));
+    assert!(!code(push_script()).iter().any(|l| l.contains("git config")));
+    assert!(push_script().contains("trap 'rm -rf \"$work\"' EXIT"));
+    assert!(push_script().contains("StrictHostKeyChecking=yes"));
+    assert!(push_script().contains("core.hooksPath=/dev/null push"));
+    assert!(push_script().contains("${SSH_BIN:-/usr/bin/ssh}"));
 }
 
 // S5: no Actions cache where trust matters (Publish; the guard decides the
 // required status).
 #[test]
 fn publish_and_the_guard_use_no_actions_cache() {
-    for (name, workflow) in [("publish", PUBLISH), ("guard", GUARD)] {
+    for (name, workflow) in [("publish", publish()), ("guard", guard())] {
         assert!(
             !has(workflow, "rust-cache") && !has(workflow, "actions/cache"),
             "{name} must not restore or save a cache"
@@ -204,7 +230,7 @@ fn publish_and_the_guard_use_no_actions_cache() {
 // the generate job has the full history; read-only permissions.
 #[test]
 fn publish_checks_approvals_on_the_full_history_first() {
-    let generate = job(PUBLISH, "generate");
+    let generate = job(publish(), "generate");
     let checkout = step(
         generate,
         "Check out the catalogue at the pushed commit (full history)",
@@ -227,49 +253,49 @@ fn publish_checks_approvals_on_the_full_history_first() {
             "the gate runs before {later}"
         );
     }
-    assert!(!has(PUBLISH, ": write"), "no write permission");
-    assert!(PUBLISH.contains("on:\n  push:\n    branches: [catalogue]\n"));
-    assert!(!has(PUBLISH, "pull_request"));
+    assert!(!has(publish(), ": write"), "no write permission");
+    assert!(publish().contains("on:\n  push:\n    branches: [catalogue]\n"));
+    assert!(!has(publish(), "pull_request"));
     // publish.sh refuses a shallow clone (the endless-loop guard) and takes
     // generated_at from content commits only.
-    assert!(PUBLISH_SCRIPT.contains("--is-shallow-repository"));
-    assert!(PUBLISH_SCRIPT.contains("':(exclude)index.json' ':(exclude)artifacts'"));
+    assert!(publish_script().contains("--is-shallow-repository"));
+    assert!(publish_script().contains("':(exclude)index.json' ':(exclude)artifacts'"));
 }
 
 // Fork pull requests get no secrets and cannot change privileged workflows.
 #[test]
 fn pull_request_workflows_get_no_secrets_or_write_access() {
-    assert!(VALIDATE.contains("on:\n  pull_request:\n    branches: [catalogue]\n"));
-    assert!(!has(VALIDATE, "pull_request_target"));
-    assert!(!has(VALIDATE, "secrets"));
-    assert!(!has(VALIDATE, ": write"));
-    let checkouts = code(VALIDATE)
+    assert!(validate().contains("on:\n  pull_request:\n    branches: [catalogue]\n"));
+    assert!(!has(validate(), "pull_request_target"));
+    assert!(!has(validate(), "secrets"));
+    assert!(!has(validate(), ": write"));
+    let checkouts = code(validate())
         .iter()
         .filter(|l| l.contains("actions/checkout@"))
         .count();
-    let without = code(VALIDATE)
+    let without = code(validate())
         .iter()
         .filter(|l| l.contains("persist-credentials: false"))
         .count();
     assert_eq!(checkouts, without);
 
-    assert!(GUARD.contains("pull_request_target:"));
-    assert!(GUARD.contains("branches: [catalogue]"));
-    assert!(GUARD.contains("permissions: {}"));
-    assert!(!has(GUARD, "secrets"));
-    let writes: Vec<&str> = code(GUARD)
+    assert!(guard().contains("pull_request_target:"));
+    assert!(guard().contains("branches: [catalogue]"));
+    assert!(guard().contains("permissions: {}"));
+    assert!(!has(guard(), "secrets"));
+    let writes: Vec<&str> = code(guard())
         .into_iter()
         .filter(|l| l.contains(": write"))
         .collect();
     assert_eq!(writes.len(), 1, "{writes:?}");
     assert_eq!(writes[0].trim(), "statuses: write");
     assert!(
-        uses(job(GUARD, "report")).is_empty(),
+        uses(job(guard(), "report")).is_empty(),
         "the report job runs no action"
     );
-    assert!(GUARD.contains("repository: ${{ vars.PATCHWORK_REPOSITORY }}"));
-    assert!(GUARD.contains("ref: ${{ vars.PATCHWORK_COMMIT }}"));
-    assert!(!GUARD.contains("github.event.pull_request.head.ref"));
+    assert!(guard().contains("repository: ${{ vars.PATCHWORK_REPOSITORY }}"));
+    assert!(guard().contains("ref: ${{ vars.PATCHWORK_COMMIT }}"));
+    assert!(!guard().contains("github.event.pull_request.head.ref"));
 }
 
 // The Publish approval gate's own tests (real git histories, simulated
@@ -291,9 +317,6 @@ fn the_publish_approval_gate_tests_pass() {
     );
 }
 
-const CATALOGUE_RULESET: &str =
-    include_str!("../../../../marketplace/github-settings/catalogue-ruleset.json");
-
 /// GitHub's app id of GitHub Actions (`GET /apps/github-actions`): the
 /// source the guard's status and the Validate check are posted by.
 const GITHUB_ACTIONS_APP_ID: u64 = 15368;
@@ -303,7 +326,7 @@ const GITHUB_ACTIONS_APP_ID: u64 = 15368;
 // the approval gate relies on.
 #[test]
 fn the_catalogue_ruleset_matches_the_workflows() {
-    let ruleset: serde_json::Value = serde_json::from_str(CATALOGUE_RULESET).unwrap();
+    let ruleset: serde_json::Value = serde_json::from_str(catalogue_ruleset()).unwrap();
     assert_eq!(ruleset["target"], "branch");
     assert_eq!(ruleset["enforcement"], "active");
     assert_eq!(
@@ -354,8 +377,8 @@ fn the_catalogue_ruleset_matches_the_workflows() {
         })
         .collect();
     // The names are exactly what the workflows post.
-    assert!(GUARD.contains("-f context=\"Submission paths\""));
-    assert!(VALIDATE.contains("    name: Validate submission\n"));
+    assert!(guard().contains("-f context=\"Submission paths\""));
+    assert!(validate().contains("    name: Validate submission\n"));
     assert_eq!(
         required,
         [
@@ -366,7 +389,7 @@ fn the_catalogue_ruleset_matches_the_workflows() {
     );
     // The guard posts its status with the workflow's own token, so GitHub
     // attributes it to the GitHub Actions app.
-    let report = job(GUARD, "report");
+    let report = job(guard(), "report");
     assert!(report.contains("GH_TOKEN: ${{ github.token }}"));
     assert!(report.contains("statuses/${HEAD_SHA}"));
 }
