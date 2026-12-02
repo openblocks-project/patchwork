@@ -1,0 +1,27 @@
+# CODEOWNERS for the Patchwork marketplace catalogue (the `catalogue`
+# branch). GitHub reads CODEOWNERS from a pull request's base branch, so this
+# file governs catalogue pull requests; main's CODEOWNERS governs the
+# application and the Submission paths guard.
+#
+# Every rule must name real accounts or teams with write access. Later rules
+# take precedence over earlier ones for the same path.
+
+# The maintainers own everything by default, including the licence and the
+# documentation.
+*                       @AshwiniSReddy @allwinwilliams
+
+# Security-critical workflows and this file.
+/.github/               @AshwiniSReddy @allwinwilliams
+
+# Catalogue configuration.
+/moderation.json        @AshwiniSReddy @allwinwilliams
+/.gitattributes         @AshwiniSReddy @allwinwilliams
+
+# Publisher records and package submissions.
+/publishers/            @AshwiniSReddy @allwinwilliams
+/packages/              @AshwiniSReddy @allwinwilliams
+
+# When a namespace is registered, add its owner for its packages, so their
+# pull requests need their own approval as well as a maintainer's:
+#
+#      /packages/<namespace>/    @<github-login> @AshwiniSReddy @allwinwilliams

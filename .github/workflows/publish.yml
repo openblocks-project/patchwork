@@ -1,0 +1,188 @@
+# Publishes merged submissions: generates the artifacts of new versions,
+# commits them, then generates index.json with every new version pinned to
+# that commit, and pushes both commits to the `catalogue` branch.
+#
+# Lives on the `catalogue` branch (an orphan branch of the Patchwork
+# repository). Push workflows come from the pushed commit, so only this
+# branch's workflows run here; the application's workflows never do.
+#
+# Two jobs, so the deploy key never shares a machine with a build:
+# - `generate` has NO secrets and no environment. It builds the validator
+#   (Rust toolchain, crates.io build scripts), runs the approval gate,
+#   generates the commits and hands them over as a git bundle artifact.
+# - `push` runs on a fresh runner with environment `publish` (secret
+#   CATALOGUE_DEPLOY_KEY). It builds and runs nothing from crates.io or any
+#   third-party action: GitHub's own checkout and download-artifact, pinned,
+#   then push.sh, which verifies the bundle (1-2 linear commits on exactly
+#   the pushed commit, only index.json and artifacts/ as regular files)
+#   before it writes the key to a private temporary file for one `git push`
+#   and deletes it. Anything the generate job's code could do (files,
+#   GITHUB_ENV, GITHUB_PATH, git hooks) stays on the generate job's runner.
+#
+# Security:
+# - Runs only for pushes to `catalogue` (after review and merge), never for
+#   pull requests, and writes only to `catalogue`.
+# - Every action is pinned to a reviewed full commit hash. No Actions cache
+#   is restored or saved. Every checkout uses `persist-credentials: false`.
+# - The approval gate (check_publish_approvals.py) checks the provenance of
+#   the whole tree being published with GitHub's API: everything except
+#   generated files must come from pull requests merged into `catalogue`
+#   and approved, on their final commit, by a maintainer (MAINTAINER_IDS)
+#   who did not write or commit them. It fails closed. It is a second line
+#   behind the rulesets: Publish runs this workflow from the pushed commit,
+#   so it cannot protect against a commit that changes the workflow itself;
+#   the `catalogue` ruleset (pull request, Code Owner review, required
+#   checks) and the `publish` environment's required reviewers do.
+# - The validator is built from vars.PATCHWORK_REPOSITORY at
+#   vars.PATCHWORK_COMMIT. Nothing in the catalogue is executed; packages are
+#   only read as JSON. Everything is validated again here.
+# - The event's own commit is published (not the branch tip). If another
+#   merge landed meanwhile, the push is not a fast-forward and fails; that
+#   merge's own run publishes both (the commands are idempotent).
+# - There is no manual trigger. To retry, re-run the latest Publish run.
+name: Publish
+
+on:
+  push:
+    branches: [catalogue]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  generate:
+    name: Generate catalogue
+    if: github.ref == 'refs/heads/catalogue'
+    runs-on: windows-2022
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      # Read pull requests and reviews for the approval gate.
+      pull-requests: read
+    outputs:
+      changed: ${{ steps.generate.outputs.changed }}
+    env:
+      CMAKE_GENERATOR: "Visual Studio 17 2022"
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+      CMAKE_MSVC_RUNTIME_LIBRARY: "MultiThreadedDLL"
+      RUSTFLAGS: "-C target-feature=-crt-static"
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Keep exact bytes (no line-ending conversion)
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - name: Require the validator configuration
+        shell: bash
+        env:
+          PATCHWORK_REPOSITORY: ${{ vars.PATCHWORK_REPOSITORY }}
+          PATCHWORK_COMMIT: ${{ vars.PATCHWORK_COMMIT }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$PATCHWORK_REPOSITORY" || ! "$PATCHWORK_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::repository variables PATCHWORK_REPOSITORY and PATCHWORK_COMMIT (full 40-character hash) must be set"
+            exit 1
+          fi
+
+      - name: Check out the catalogue at the pushed commit (full history)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: catalogue
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check publication approvals (before anything is built)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_AFTER: ${{ github.sha }}
+          EVENT_FORCED: ${{ github.event.forced }}
+          MAINTAINER_IDS: ${{ vars.MAINTAINER_IDS }}
+          BRANCH: catalogue
+          REPO_DIR: catalogue
+        run: python catalogue/.github/scripts/check_publish_approvals.py
+
+      - name: Check out the validator (Patchwork at a reviewed commit)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: ${{ vars.PATCHWORK_REPOSITORY }}
+          ref: ${{ vars.PATCHWORK_COMMIT }}
+          path: patchwork
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Configure CMake compatibility
+        shell: pwsh
+        run: '"CMAKE_ARGS=-DCMAKE_POLICY_VERSION_MINIMUM=3.5" >> $env:GITHUB_ENV'
+
+      - name: Build the validator
+        shell: bash
+        run: cargo build --release --locked --manifest-path patchwork/Cargo.toml
+
+      - name: Validate and generate
+        id: generate
+        shell: bash
+        env:
+          BRANCH: catalogue
+        run: |
+          set -euo pipefail
+          export TOOL="$PWD/patchwork/target/release/patchwork.exe"
+          export BUNDLE="$PWD/publish.bundle"
+          (cd catalogue && bash .github/scripts/publish.sh)
+          if [[ -f publish.bundle ]]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Hand the commits to the push job
+        if: steps.generate.outputs.changed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: publish-bundle
+          path: publish.bundle
+          retention-days: 1
+          if-no-files-found: error
+
+  push:
+    name: Push catalogue
+    needs: generate
+    if: needs.generate.outputs.changed == 'true'
+    # A fresh runner: nothing from the generate job's machine carries over.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: publish
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the catalogue at the pushed commit (no credentials kept)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: catalogue
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Receive the generated commits
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: publish-bundle
+          path: bundle
+
+      - name: Verify and push (the only step with the deploy key)
+        shell: bash
+        env:
+          DEPLOY_KEY: ${{ secrets.CATALOGUE_DEPLOY_KEY }}
+          BASE_SHA: ${{ github.sha }}
+          BRANCH: catalogue
+        run: |
+          set -euo pipefail
+          export BUNDLE="$PWD/bundle/publish.bundle"
+          cd catalogue
+          bash .github/scripts/push.sh
