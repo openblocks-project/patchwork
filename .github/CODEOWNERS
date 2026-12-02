@@ -7,5 +7,5 @@
 #
 # Every rule must name real accounts or teams with write access.
 
-/.github/workflows/submission-paths.yml    @AshwiniSReddy
-/.github/CODEOWNERS                        @AshwiniSReddy
+/.github/workflows/submission-paths.yml    @AshwiniSReddy @allwinwilliams
+/.github/CODEOWNERS                        @AshwiniSReddy @allwinwilliams
