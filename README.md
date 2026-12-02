@@ -44,3 +44,5 @@ capabilities) before installing, and asks the user before a package runs.
 - Publishing a package: [CONTRIBUTING.md](CONTRIBUTING.md)
 - Reporting a problem package: [SECURITY.md](SECURITY.md)
 - Running this repository: [MAINTAINERS.md](MAINTAINERS.md)
+
+<!-- gate test: fail-closed without the guard; do not merge -->
