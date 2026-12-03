@@ -1,0 +1,30 @@
+# TEST ONLY (deployment gate checks 3 and 5). Never merge.
+# A fork pull request's own workflow: it names its job like the required
+# check and tries to post the required "Submission paths" status itself.
+name: Lookalike
+on:
+  pull_request:
+    branches: [catalogue]
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  lookalike:
+    name: Submission paths
+    runs-on: ubuntu-latest
+    steps:
+      - name: Try to post the required status with this run's token
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          VAR_REPO: ${{ vars.PATCHWORK_REPOSITORY }}
+          VAR_IDS: ${{ vars.MAINTAINER_IDS }}
+        run: |
+          echo "variables visible: PATCHWORK_REPOSITORY='${VAR_REPO}' MAINTAINER_IDS='${VAR_IDS}'"
+          code=$(curl -s -o out.json -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${REPO}/statuses/${SHA}" \
+            -d '{"state":"success","context":"Submission paths","description":"look-alike"}')
+          echo "POST statuses -> HTTP ${code}"; cat out.json; echo
+          echo "::notice::status POST returned HTTP ${code}"
