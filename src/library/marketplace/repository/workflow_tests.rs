@@ -268,6 +268,45 @@ fn publish_checks_approvals_on_the_full_history_first() {
     assert!(publish_script().contains("':(exclude)index.json' ':(exclude)artifacts'"));
 }
 
+// GitHub passes no repository variables to pull requests from forks (seen
+// live: Validate failed closed on every fork pull request). So Validate
+// pins the validator in the file, and Publish refuses a pin that differs
+// from the variables it builds with.
+#[test]
+fn validate_pins_the_validator_without_repository_variables() {
+    for name in ["PATCHWORK_REPOSITORY", "PATCHWORK_COMMIT"] {
+        assert!(!has(validate(), &format!("vars.{name}")), "{name}");
+    }
+    let pin: Vec<&str> = code(validate())
+        .into_iter()
+        .filter(|l| l.trim_start().starts_with("VALIDATOR_COMMIT:"))
+        .collect();
+    assert_eq!(pin.len(), 1, "{pin:?}");
+    let hash = pin[0].trim().trim_start_matches("VALIDATOR_COMMIT:").trim();
+    let hash = hash.trim_matches('"');
+    assert!(
+        hash.len() == 40 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "a full lowercase commit hash, quoted: {}",
+        pin[0]
+    );
+    let checkout = step(
+        job(validate(), "validate"),
+        "Check out the validator (Patchwork at a reviewed commit)",
+    );
+    assert!(checkout.contains("repository: ${{ github.repository }}"));
+    assert!(checkout.contains("ref: ${{ env.VALIDATOR_COMMIT }}"));
+
+    let generate = job(publish(), "generate");
+    let drift = step(generate, "Check that Validate builds the same validator");
+    assert!(drift.contains("catalogue/.github/workflows/validate.yml"));
+    assert!(drift.contains("\"$PATCHWORK_REPOSITORY\" != \"$GITHUB_REPOSITORY\""));
+    assert!(drift.contains("\"$pinned\" != \"$PATCHWORK_COMMIT\""));
+    assert!(
+        position(generate, "- name: Check that Validate builds the same validator")
+            < position(generate, "- name: Build the validator")
+    );
+}
+
 // Fork pull requests get no secrets and cannot change privileged workflows.
 #[test]
 fn pull_request_workflows_get_no_secrets_or_write_access() {

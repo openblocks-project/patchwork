@@ -1,0 +1,29 @@
+{
+  "graph": {
+    "nodes": {
+      "3": {
+        "id": 3,
+        "node_type": {
+          "CustomNodeInstance": {
+            "file": "D:\\param-office\\pathwork\\patchwork\\UndoTest.pwnode",
+            "inputs": [],
+            "outputs": []
+          }
+        },
+        "pos": [
+          650.0,
+          322.0
+        ],
+        "bypassed": false
+      }
+    },
+    "connections": [],
+    "next_id": 4
+  },
+  "pinned_nodes": [],
+  "canvas_offset": [
+    0.0,
+    0.0
+  ],
+  "canvas_zoom": 1.0
+}

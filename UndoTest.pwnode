@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "name": "Custom Node test",
+  "graph": {
+    "nodes": {
+      "2": {
+        "id": 2,
+        "node_type": {
+          "Dynamic": {
+            "inner": {
+              "type_tag": "add",
+              "state": {
+                "const_a": 0.0,
+                "const_b": 0.0
+              }
+            }
+          }
+        },
+        "pos": [
+          866.40625,
+          390.40625
+        ],
+        "bypassed": false
+      },
+      "1": {
+        "id": 1,
+        "node_type": {
+          "Dynamic": {
+            "inner": {
+              "type_tag": "add",
+              "state": {
+                "const_a": 0.0,
+                "const_b": 0.0
+              }
+            }
+          }
+        },
+        "pos": [
+          433.59375,
+          253.59375
+        ],
+        "bypassed": false
+      }
+    },
+    "connections": [],
+    "next_id": 3
+  },
+  "inputs": [],
+  "outputs": []
+}

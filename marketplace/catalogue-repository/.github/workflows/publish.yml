@@ -96,6 +96,22 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # validate.yml pins the validator literally (fork pull requests do not
+      # see repository variables). Pull requests must be validated by the
+      # validator that publishes, so a pin that drifted fails here.
+      - name: Check that Validate builds the same validator
+        shell: bash
+        env:
+          PATCHWORK_REPOSITORY: ${{ vars.PATCHWORK_REPOSITORY }}
+          PATCHWORK_COMMIT: ${{ vars.PATCHWORK_COMMIT }}
+        run: |
+          set -euo pipefail
+          pinned=$(sed -n 's/^ *VALIDATOR_COMMIT: *"\([0-9a-f]\{40\}\)" *$/\1/p' catalogue/.github/workflows/validate.yml)
+          if [[ ! "$pinned" =~ ^[0-9a-f]{40}$ || "$PATCHWORK_REPOSITORY" != "$GITHUB_REPOSITORY" || "$pinned" != "$PATCHWORK_COMMIT" ]]; then
+            echo "::error::validate.yml builds the validator from ${GITHUB_REPOSITORY} at '${pinned}', the variables say ${PATCHWORK_REPOSITORY} at ${PATCHWORK_COMMIT}. Change them together."
+            exit 1
+          fi
+
       - name: Check publication approvals (before anything is built)
         shell: bash
         env:

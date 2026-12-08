@@ -143,7 +143,10 @@ application. Steps 1–3 come **before** the key exists.
    - `PATCHWORK_COMMIT`: the full 40-character hash of the reviewed
      Patchwork commit that builds the validator. It must stay reachable, so
      protect its tag. Change it only after checking the release notes for
-     catalogue-format changes;
+     catalogue-format changes. It must equal `VALIDATOR_COMMIT` in
+     `.github/workflows/validate.yml` (fork pull requests cannot see
+     variables, so Validate pins it there); Publish refuses to run when
+     they differ;
    - `MAINTAINER_IDS`: comma-separated **numeric** GitHub account ids (for
      example `123,456`).
 4. **The guard on `main`:** a pull request to `main` adding exactly
@@ -234,10 +237,13 @@ whether the package should be listed:
   new namespace.
 - **Validator update:**
   1. Tag and protect the new reviewed commit.
-  2. Change `PATCHWORK_COMMIT`.
-  3. Re-run Validate and Submission paths on an open pull request.
-  4. Re-run the latest Publish run. It must report no changes to existing
-     artifacts.
+  2. Open a maintainer pull request (from a branch of this repository)
+     changing `VALIDATOR_COMMIT` in `.github/workflows/validate.yml`.
+  3. When it is approved, change `PATCHWORK_COMMIT` and merge it. The
+     merge's Publish run checks that the two are equal; if the variable
+     was changed late, it fails closed: re-run it.
+  4. Re-run Validate and Submission paths on an open pull request.
+  5. Check that Publish reported no changes to existing artifacts.
 - **Never:** edit `index.json` or `artifacts/` by hand, force-push, merge
   `catalogue` and the application branches into each other, or rewrite
   history. Patchwork rejects catalogues that change published versions or go

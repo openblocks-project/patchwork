@@ -30,8 +30,10 @@ Patchwork users set the marketplace source to `<owner>/<repo>` with branch
 No production repository is built into Patchwork or the templates. The
 workflows take the repository identity from GitHub (`GITHUB_REPOSITORY`),
 and the validator source from the repository variables
-`PATCHWORK_REPOSITORY` and `PATCHWORK_COMMIT`. The validator is built from
-that pinned commit, never from a submission or from `main`.
+`PATCHWORK_REPOSITORY` and `PATCHWORK_COMMIT` (Validate, which also runs for
+fork pull requests that cannot see variables, uses the same commit written
+in `validate.yml` as `VALIDATOR_COMMIT`). The validator is built from that
+pinned commit, never from a submission or from `main`.
 
 ## Why the guard lives on `main`
 
@@ -260,10 +262,14 @@ request into `catalogue` from a fork owned by a second account:
    `POST /statuses/<head>` with `GITHUB_TOKEN` is refused (403).
 6. **Target:** a PR into `main` does not run the guard. Retargeting a
    passing PR from `catalogue` to `main` and back re-runs it.
-7. **Variables:** fork PR runs of Validate see `PATCHWORK_REPOSITORY` and
-   `PATCHWORK_COMMIT`. If they do not, Validate fails closed. The fallback is
-   to pin the validator repository and commit literally in `catalogue`'s
-   `validate.yml`.
+7. **Variables:** GitHub does **not** pass repository variables to fork PR
+   runs (checked live: both were empty and Validate failed closed). So
+   `validate.yml` builds the validator from this repository at its literal
+   `VALIDATOR_COMMIT`, and Publish refuses to run unless that equals
+   `PATCHWORK_COMMIT` and `PATCHWORK_REPOSITORY` is this repository. Confirm
+   that a fork PR's Validate builds the pinned commit and passes.
+   `MAINTAINER_IDS` is empty there too, so fork PRs are always checked as
+   a contributor's; maintainers submit from branches of this repository.
 8. **Publish:** a merge publishes from `catalogue` only, pins download URLs
    to the artifacts commit, and starts no application workflow. The deploy
    key cannot push to `main` or create tags. Publish's own push starts one

@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "Math Group",
+  "graph": {
+    "nodes": {},
+    "connections": [],
+    "next_id": 6
+  },
+  "inputs": [],
+  "outputs": []
+}

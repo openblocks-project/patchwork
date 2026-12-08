@@ -6,9 +6,18 @@
 # - `pull_request` (never `pull_request_target`): fork pull requests get a
 #   read-only token and no secrets.
 # - The pull request's files are only read as data by the validator; nothing
-#   in the repository is executed. The validator is built from
-#   vars.PATCHWORK_REPOSITORY at vars.PATCHWORK_COMMIT, never from the pull
-#   request.
+#   in the repository is executed. The validator is built from this
+#   repository at the commit pinned in VALIDATOR_COMMIT below, never from
+#   the pull request.
+# - The pin is written here, not read from a repository variable, because
+#   GitHub does not pass repository variables to pull requests from forks
+#   (verified on a live fork pull request: they were empty and Validate
+#   failed closed). Publish refuses to run unless VALIDATOR_COMMIT equals
+#   vars.PATCHWORK_COMMIT and vars.PATCHWORK_REPOSITORY is this repository,
+#   so the two cannot drift apart: change them together.
+# - vars.MAINTAINER_IDS is empty for fork pull requests too, so a fork pull
+#   request is always checked as a contributor's (the stricter check).
+#   Maintainers submit from branches of this repository.
 # - A pull request can change this file for its own run. The required
 #   "Submission paths" status (submission-paths.yml on the repository's
 #   default branch, pull_request_target, which GitHub always takes from the
@@ -44,6 +53,9 @@ jobs:
       CMAKE_MSVC_RUNTIME_LIBRARY: "MultiThreadedDLL"
       RUSTFLAGS: "-C target-feature=-crt-static"
       CARGO_TERM_COLOR: always
+      # The reviewed Patchwork commit the validator is built from. Keep it
+      # equal to the PATCHWORK_COMMIT variable (Publish checks).
+      VALIDATOR_COMMIT: "1cc2045f9b334047afada25f19b67b62d9c9bd45"
     steps:
       - name: Keep exact bytes (no line-ending conversion)
         shell: bash
@@ -51,13 +63,10 @@ jobs:
 
       - name: Require the validator configuration
         shell: bash
-        env:
-          PATCHWORK_REPOSITORY: ${{ vars.PATCHWORK_REPOSITORY }}
-          PATCHWORK_COMMIT: ${{ vars.PATCHWORK_COMMIT }}
         run: |
           set -euo pipefail
-          if [[ -z "$PATCHWORK_REPOSITORY" || ! "$PATCHWORK_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::repository variables PATCHWORK_REPOSITORY and PATCHWORK_COMMIT (full 40-character hash) must be set"
+          if [[ ! "$VALIDATOR_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::VALIDATOR_COMMIT in validate.yml must be a full 40-character commit hash"
             exit 1
           fi
 
@@ -75,8 +84,8 @@ jobs:
       - name: Check out the validator (Patchwork at a reviewed commit)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          repository: ${{ vars.PATCHWORK_REPOSITORY }}
-          ref: ${{ vars.PATCHWORK_COMMIT }}
+          repository: ${{ github.repository }}
+          ref: ${{ env.VALIDATOR_COMMIT }}
           path: patchwork
           persist-credentials: false
 
