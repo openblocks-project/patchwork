@@ -302,8 +302,10 @@ fn validate_pins_the_validator_without_repository_variables() {
     assert!(drift.contains("\"$PATCHWORK_REPOSITORY\" != \"$GITHUB_REPOSITORY\""));
     assert!(drift.contains("\"$pinned\" != \"$PATCHWORK_COMMIT\""));
     assert!(
-        position(generate, "- name: Check that Validate builds the same validator")
-            < position(generate, "- name: Build the validator")
+        position(
+            generate,
+            "- name: Check that Validate builds the same validator"
+        ) < position(generate, "- name: Build the validator")
     );
 }
 
